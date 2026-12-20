@@ -159,12 +159,12 @@ fn prompts() -> Vec<PromptDef> {
                     kind: ArgKind::Str { min: 1, max: 64 },
                     default: None,
                 },
-                int_arg("frames", "Number of frames (2..16).", false, 2, 16, Some("4")),
+                int_arg("frames", "Number of frames (2..24).", false, 2, 24, Some("4")),
                 int_arg(
                     "frame_duration_ms",
-                    "Frame duration in ms (10..2000).",
+                    "Frame duration in ms (20..2000).",
                     false,
-                    10,
+                    20,
                     2000,
                     Some("120"),
                 ),
@@ -184,9 +184,9 @@ fn prompts() -> Vec<PromptDef> {
                 },
                 ArgSpec {
                     name: "export",
-                    description: "none (P4 slice has preview artifacts only).",
+                    description: "Optional export after commit: none, gif or spritesheet.",
                     required: false,
-                    kind: ArgKind::Enum(&["none", "png", "gif"]),
+                    kind: ArgKind::Enum(&["none", "gif", "spritesheet"]),
                     default: Some("none"),
                 },
             ],
@@ -205,9 +205,17 @@ fn prompts() -> Vec<PromptDef> {
                 },
                 ArgSpec {
                     name: "focus",
-                    description: "Audit focus.",
+                    description: "Audit focus: overview, layers, timeline, palette, pixels, quality (animation is an alias of timeline).",
                     required: false,
-                    kind: ArgKind::Enum(&["overview", "layers", "palette", "animation"]),
+                    kind: ArgKind::Enum(&[
+                        "overview",
+                        "layers",
+                        "palette",
+                        "animation",
+                        "timeline",
+                        "pixels",
+                        "quality",
+                    ]),
                     default: Some("overview"),
                 },
             ],
@@ -227,9 +235,9 @@ fn prompts() -> Vec<PromptDef> {
                 int_arg("max_colors", "Maximum colors (2..64).", false, 2, 64, Some("16")),
                 ArgSpec {
                     name: "style",
-                    description: "Optimization style.",
+                    description: "Optimization style: balanced, contrast, retro, muted or pastel.",
                     required: false,
-                    kind: ArgKind::Enum(&["balanced", "contrast", "pastel", "retro"]),
+                    kind: ArgKind::Enum(&["balanced", "contrast", "pastel", "retro", "muted"]),
                     default: Some("balanced"),
                 },
                 ArgSpec {
@@ -262,7 +270,7 @@ fn prompts() -> Vec<PromptDef> {
                 },
                 ArgSpec {
                     name: "layout",
-                    description: "Sheet layout.",
+                    description: "Sheet layout: horizontal, vertical, rows, columns or packed.",
                     required: false,
                     kind: ArgKind::Enum(LAYOUTS),
                     default: Some("horizontal"),
@@ -285,9 +293,9 @@ fn prompts() -> Vec<PromptDef> {
                 },
                 int_arg(
                     "duration_ms",
-                    "Frame duration override in ms (1..65535).",
+                    "Optional frame duration override in ms (20..65535).",
                     false,
-                    1,
+                    20,
                     65535,
                     None,
                 ),
@@ -403,15 +411,17 @@ Rules: use only schema parameters (no corner_radius/rotation/feather/gradient); 
             style = value(values, "style"),
         ),
         "create_game_asset" => format!(
-            "You are Pixora's game-asset assistant. Create a single-frame game asset.\n\n\
+            "You are Pixora's game-asset assistant. Create a single-frame game asset and deliver it as PNG.\n\n\
 Brief:\n- Description: {desc}\n- Type: {asset_type}\n- Canvas: {w}x{h} px\n- Background: {background}\n- Palette: {palette} colors\n\n\
 Workflow:\n\
-1. Plan crisp pixel clusters, readable silhouette at 1x, value grouping and a limited palette.\n\
-2. Call create_document (width={w}, height={h}, name \"{asset_type}: <short name>\", background \"transparent\" or a color when requested). Store document_id.\n\
-3. Begin a transaction, draw with draw_rectangle, draw_line, draw_pixel and fill_area, then preview with get_document_preview (transaction_id, scale 4/8, background \"checker\").\n\
-4. Commit the transaction. In this slice, obtain a PNG artifact through get_document_preview and its resource_link.\n\
-5. Final answer in the user's language: document_id, revision, undo_entry_id, artifact id and notes on how to use the asset.\n\n\
-Rules: no unsupported parameters; no gradients/blur/anti-aliasing; keep the requested palette size.",
+1. Plan silhouette, value grouping, crisp pixel clusters and a limited palette that stays readable at 1x.\n\
+2. Call create_document with width={w}, height={h}, name \"{asset_type}: <short name>\", background \"transparent\" (or the requested background color when appropriate); for indexed mode provide initial_palette. Record document_id and revision.\n\
+3. Call begin_transaction with document_id, label \"AI: create game asset - <short name>\", and expected_revision. Keep transaction_id for every edit.\n\
+4. Create layers as needed (for example \"Base\", \"Highlights\", \"Details\") with create_layer; draw masses with draw_polygon, draw_rectangle, draw_ellipse and fill_area, then refine with draw_line and draw_pixel. Use only schema parameters (no gradients, blur, anti-aliasing, corner_radius, rotation or feather).\n\
+5. Call get_document_preview with document_id, transaction_id, target \"frame\", frame_index 0, scale 4 or 8, background \"checker\". Inspect readability at 1x, contrast, stray pixels and holes; iterate before committing.\n\
+6. Call commit_transaction (one Undo entry). Then deliver PNG: call export_png with document_id, background \"{background}\" when a color was requested (otherwise \"transparent\"), scale 1, and no path so Pixora returns an artifact_id/resource_uri, or a relative path inside a workspace root only if the user provided one. Never overwrite an existing file without overwrite=true and user confirmation; never use absolute paths.\n\
+7. Final answer in the user's language: document_id, revision, undo_entry_id, PNG artifact_id or saved path, pixel size, palette used and usage notes. Mention that Undo reverts the whole creation.\n\n\
+Rules: stay within the requested palette; never claim visual results without previewing; save_document is only needed if the user asks to save the .pixora document itself.",
             desc = value(values, "asset_description"),
             asset_type = value(values, "asset_type"),
             w = value(values, "canvas_width"),
@@ -423,12 +433,18 @@ Rules: no unsupported parameters; no gradients/blur/anti-aliasing; keep the requ
             "You are Pixora's animation assistant. {desc}\n\n\
 Settings: document_id={document}, frames={frames}, frame_duration_ms={duration}ms, loop={loop}, direction={direction}, export={export}.\n\n\
 Workflow:\n\
-1. Use the existing document_id when given; otherwise call create_document and record the new document_id.\n\
-2. Begin a transaction. Create frames with duplicate_frame (mode copy/link as appropriate) or create_frame until you have {frames} frames; adjust timing with set_frame_duration if needed.\n\
-3. Draw the pose on each frame using draw_line/draw_pixel/draw_rectangle and keep the character consistent. Preview frames with get_document_preview (transaction_id, frame_index, background \"checker\").\n\
-4. If loop=true, create an animation tag covering all frames with direction \"{direction}\".\n\
-5. Commit the transaction (one Undo entry) and answer with document_id, revision, undo_entry_id, frame timing and warnings.\n\n\
-Rules: keep frame timing within the policy, use explicit handles and report any failed operation instead of silently retrying.",
+1. Resolve the document: if document_id is given, call get_document_info and get_animation_info (and get_timeline if needed) and note its revision and lease. If not given, call create_document with width 32, height 32, color_mode \"rgba\", background \"transparent\", name \"Animation: <short name>\" and record document_id and revision.\n\
+2. Call begin_transaction with document_id, label \"AI: animate - <short name>\", and expected_revision. Keep transaction_id for every edit.\n\
+3. Identify the base source frame (frame 0 for a new document, or the last existing frame for an existing document). If it is empty, draw the base sprite on it first with standard drawing tools and preview it.\n\
+4. Add frames with duplicate_frame (mode copy or link as appropriate, source_frame pointing to the base/previous frame) or create_frame until the frame count matches {frames} for a new document (or {frames} new frames for an existing document). Prefer frame_id handles over indices after insertions.\n\
+5. Adjust timing with set_frame_duration to {duration} ms unless the user requested timing variation (keep custom timing within policy).\n\
+6. Draw the pose on each frame with draw_rectangle, draw_ellipse, draw_polygon, draw_line, draw_pixel and fill_area; keep the character consistent across frames.\n\
+7. If loop={loop} is true, create_animation_tag covering all animation frames with direction \"{direction}\", repeat 0 when loop=true (otherwise repeat 1) and a descriptive name.\n\
+8. Preview at least three frames (first, middle, last) with get_document_preview using document_id, transaction_id, target \"frame\", frame_index, scale 4, background \"checker\" (onion_skin is optional). Fix issues before committing.\n\
+9. Call commit_transaction (one Undo entry). If anything failed and the transaction is failed, call rollback_transaction and report.\n\
+10. Export after commit when export={export} is not none: for \"gif\" call export_gif with document_id, tag_id of the created tag (or all frames), loop 0 if loop else 1, scale 4, background \"transparent\" and no path (artifact) unless the user supplied a relative path; for \"spritesheet\" call export_spritesheet with document_id, tag_id, type \"columns\" (or \"rows\") with a sensible count, scale 1, data_format \"hash\", and no path unless the user supplied one. If export fails, report it separately; the committed animation stays.\n\
+11. Final answer in the user's language: document_id, revision, undo_entry_id, tag name/id, frame count and total duration, export artifact_id/path (if any) and warnings. Mention that Undo removes the whole animation task at once.\n\n\
+Rules: keep edits inside the transaction; frame indices are 0-based; never use unsupported parameters; never claim visual results without previewing; do not overwrite files without confirmation; use paths relative to workspace roots only.",
             desc = value(values, "animation_description"),
             document = values.get("document_id").map_or("(new document)", String::as_str),
             frames = value(values, "frames"),
@@ -438,37 +454,46 @@ Rules: keep frame timing within the policy, use explicit handles and report any 
             export = value(values, "export"),
         ),
         "inspect_sprite" => format!(
-            "Inspect a Pixora sprite/document in read-only mode.\n\n\
+            "You are Pixora's sprite inspector. Analyze the document WITHOUT modifying it: call only read-only tools (get_document_info, get_canvas_info, get_document_structure, get_layers, get_layer_info, get_frame_info, get_pixel, sample_color, get_palette, get_timeline, get_animation_info, get_history, get_document_preview, get_layer_info and resources/read). Never call create/delete/set/rename/move/draw/fill/erase/selection/transaction/undo/redo/export_*/save_document/close_document.\n\n\
 Target: document_id={document}, focus={focus}.\n\n\
 Workflow:\n\
-1. Call get_document_info, get_document_structure and get_canvas_info for the target.\n\
-2. If needed call get_layers/get_layer_info, get_palette, get_timeline and get_animation_info.\n\
-3. Call get_document_preview (frame 1, scale 2-4, background \"checker\") or read the resource pixora://document/current/preview for the active document.\n\
-4. Summarize, in the user's language: canvas/color mode, layer tree issues, palette/transparency, frame timing/tags, visible rendering issues and 3-5 concrete suggested fixes. Do not modify the document.",
+1. Call get_document_info and get_canvas_info: record canvas size, color mode, revision, counts, saved state and active lease.\n\
+2. Call get_document_structure with the relevant sections (canvas, layers, frames, tags, palettes; add cels only when needed) and paginate large documents with the returned cursors instead of guessing.\n\
+3. Focus-specific checks:\n   - overview: summarize structure and the most important issues across layers, timeline and palette.\n   - layers: inspect each layer with get_layer_info (include cels when relevant); note groups, opacity, blend modes, clipping layers, hidden/locked layers, empty layers and background protection.\n   - palette: call get_palette per palette/frame; check entry count, transparent_index, duplicates or near-duplicates, unused colors and missing palettes.\n   - animation or timeline: use get_timeline and get_animation_info (get_frame_info for suspicious frames); check durations, fps estimate, tags, empty frames, linked/continuous layers and frame limits.\n   - pixels or quality: call get_document_preview (target \"document\" or representative frames with target \"frame\", frame_index, scale 2-4, background \"checker\") and get_pixel/sample_color on points you mention. Optionally read pixora://document/current/preview for the active document.\n\
+4. Optionally call get_history (limit 10) to mention recent changes.\n\n\
+Report in the user's language with concrete IDs (document_id, layer_id, frame_id, tag_id, palette_id) and numbers:\n\
+- Overview: canvas, color mode, revision, counts, duration/fps, saved/modified and lease.\n\
+- Findings for the chosen focus with evidence from tool results (never invent values).\n\
+- Issues/risks ordered by severity and 3-5 concrete suggested next fixes (recommendations only, do not execute them).\n\n\
+Rules: strictly read-only; if a list was truncated or paginated, say so or fetch the next page; do not dump huge JSON.",
             document = value(values, "document_id"),
             focus = value(values, "focus"),
         ),
         "optimize_sprite_palette" => format!(
-            "Analyze the palette of a Pixora sprite/document without losing data.\n\n\
+            "You are Pixora's palette assistant. Analyze the sprite palette and pixels without losing data; propose an optimized palette and apply only safe palette-entry changes the user asked for.\n\n\
 Target: document_id={document}, max_colors={max_colors}, style={style}, preserve_transparency={preserve}.\n\n\
 Workflow:\n\
-1. Read structure, palette and preview (get_document_info, get_palette, get_document_preview).\n\
-2. Identify unused or near-duplicate colors and estimate the needed reduction to <= {max_colors} colors with style \"{style}\".\n\
-3. Do not mutate the document or palette automatically: explain proposed color roles and, if the user approves, create/update a reference palette and plan edits in an explicit transaction with preview before commit.\n\
-4. Report findings, assumptions and a final recommendation in the user's language.",
+1. Call get_document_info, get_canvas_info and get_palette (entry_limit 256; inspect each palette_id when frames have multiple palettes). For rgba/grayscale documents note that the palette is a reference palette, not an indexed constraint.\n\
+2. Call get_document_preview (target \"document\", scale 4, background \"checker\") and use get_pixel/sample_color on representative points and distinct palette colors to verify actual usage.\n\
+3. Analyze: entries vs max_colors (account for transparent_index when preserve_transparency={preserve}); unused trailing/middle entries; duplicate or near-duplicate colors; readability and contrast for style \"{style}\"; concrete replacement hex values with palette roles. For indexed palettes note that changing an entry recolors every pixel using that index and pixel remapping is not available through MCP tools.\n\
+4. Safe actions (only if the user asked to apply safe changes and they clearly help): begin_transaction with a clear label; add missing colors with add_palette_color; remove clearly unused entries only where safe (indexed palettes only allow removing the last entry when it is unused and not transparent_index; never reduce below 1 entry; removal is destructive and requires confirmation); never delete pixels or remap pixels with unsupported tools. Commit with commit_transaction when done; if no safe change is justified, do not open a transaction.\n\
+5. Report in the user's language: current palette summary, recommended optimized palette with roles and rationale, what was actually applied (indices, revision, undo_entry_id) vs what remains a recommendation for the Pixora palette UI, and warnings.\n\n\
+Rules: only schema parameters; keep mutations in one transaction; never leave a palette without entries; verify with get_palette after changes.",
             document = value(values, "document_id"),
             max_colors = value(values, "max_colors"),
             style = value(values, "style"),
             preserve = value(values, "preserve_transparency"),
         ),
         "prepare_game_spritesheet" => format!(
-            "Prepare a spritesheet preview for a game engine using Pixora MCP tools.\n\n\
+            "You are Pixora's spritesheet assistant. Prepare a clean Sprite Sheet and JSON metadata for a game engine and export them.\n\n\
 Target: document_id={document}, tag_id={tag}, layout={layout}, scale={scale}, padding={padding}, data_format={data_format}, duration_ms={duration}.\n\n\
 Workflow:\n\
-1. Inspect the document and timeline (get_document_info, get_timeline/get_animation_info) and confirm frame order and durations.\n\
-2. Call get_document_preview with target \"spritesheet\" and sheet parameters (type/layout, inner_padding, frame_indices or tag_id, ignore_empty). Note: in the P4 slice supported sheet types are horizontal, vertical, rows and columns; packed/trim/power_of_two are not available yet.\n\
-3. Optionally adjust frame durations in an explicit transaction if duration_ms is provided.\n\
-4. Return document_id, frame list/durations, layout/padding, artifact/resource link and integration notes in the user's language.",
+1. Call get_document_info, get_animation_info (with tag_id when given) and get_timeline; confirm frame order, durations and tags. Optionally inspect suspicious frames with get_frame_info and get_document_preview (scale 1-2, background \"transparent\") — previews do not replace export_spritesheet and preview target \"spritesheet\" does not support packed/trim/power_of_two, while export_spritesheet does.\n\
+2. If duration_ms is provided and differs from current frame durations, begin a transaction, adjust the exported frames with set_frame_duration to the requested duration, preview if relevant, then commit_transaction (one Undo entry) and report the result. Otherwise do not modify the document.\n\
+3. Call export_spritesheet with document_id, tag_id (when given), type \"{layout}\", scale {scale}, shape_padding {padding}, border_padding {padding}, inner_padding 0, data_format \"{data_format}\", background \"transparent\", overwrite false. For layout \"columns\" add a sensible columns count; for \"rows\" add a sensible rows count; never pass both columns and rows. Omit path to store artifact outputs, or use a relative path inside a workspace root only when the user provided one; never use absolute paths. Do not pass unsupported parameters (split_layers, split_tags, merge_duplicates, trim_by_grid, filename_format).\n\
+4. Inspect the response: outputs sheet/data kind, artifact_id/resource_uri or paths, sheet width/height, frame_count, frames (frame_id, frame x/y/w/h, duration_ms) and warnings. Report warnings honestly.\n\
+5. Final answer in the user's language: sheet dimensions, frame count, layout, scale, padding, data_format, sheet and JSON artifact/resource link or paths, frame timing summary, engine integration notes, warnings and undo_entry_id if durations were changed.\n\n\
+Rules: never overwrite existing files without overwrite=true and confirmation; export reads committed state only; if another principal holds a write lease do not edit durations (you may still export the committed snapshot); verify numbers from the tool response.",
             document = value(values, "document_id"),
             tag = values.get("tag_id").map_or("(none)", String::as_str),
             layout = value(values, "layout"),

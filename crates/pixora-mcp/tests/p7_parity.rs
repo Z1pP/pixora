@@ -632,6 +632,7 @@ fn all_59_tools_match_direct_application_api() {
         obj(vec![
             ("document_id", doc.clone().into()),
             ("frame_id", frame1.clone().into()),
+            ("background", "transparent".into()),
         ]),
     );
     sc.call_ok(
@@ -639,6 +640,7 @@ fn all_59_tools_match_direct_application_api() {
         obj(vec![
             ("document_id", doc.clone().into()),
             ("tag_id", tag.clone().into()),
+            ("background", "transparent".into()),
         ]),
     );
     sc.call_ok(
@@ -646,6 +648,7 @@ fn all_59_tools_match_direct_application_api() {
         obj(vec![
             ("document_id", doc.clone().into()),
             ("data_format", "hash".into()),
+            ("background", "transparent".into()),
         ]),
     );
     sc.call_ok(

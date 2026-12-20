@@ -246,7 +246,7 @@ fn discover_result() -> JsonValue {
         ),
         (
             "instructions",
-            "Pixora is a pixel-art and animation studio. Use tools with explicit handles (document_id, transaction_id, task_id); pass document_id=\"active\" only for convenience. Wrap multi-step edits in begin_transaction -> edit tools (with transaction_id) -> get_document_preview(transaction_id) -> commit_transaction (one Undo entry); rollback_transaction discards staged changes. Destructive tools require user confirmation. Always inspect get_document_preview before claiming visual results.".into(),
+            "Pixora is a pixel-art and animation studio. This server exposes the Pixora Application API. Use explicit handles returned by tools (document_id, transaction_id, task_id, layer_id, frame_id, tag_id, palette_id); document_id=\"active\" is only a convenience for the principal's active document. Standard multi-step edit workflow: begin_transaction(document_id, expected_revision) -> edit tools with transaction_id -> get_document_preview(transaction_id, target, ...) -> inspect the image -> commit_transaction(transaction_id) as one Undo entry; rollback_transaction discards staged changes. Always inspect get_document_preview before claiming visual results. Destructive tools require user confirmation according to the server policy: when a tool returns NEEDS_CONFIRMATION or input_required, ask the user, or retry with confirm=true only when your client policy allows explicit confirmations. File tools work only inside workspace roots configured in Pixora Desktop: paths are relative to a root, root_id selects a non-primary root, save_document binds a path (Save As), and exports can write files or return artifacts. In attached mode (--attach auto) tool calls go to the running Pixora Desktop shared with its UI. If Pixora Desktop is not running, tools return ATTACHED_UNAVAILABLE (retryable=true, details.reason=desktop_unavailable): ask the user to open Pixora Desktop, then retry the same tool call; this MCP server stays running and reconnects automatically. If Desktop restarts, the next call reconnects to the new instance, but open documents and transactions from the previous Desktop process are gone (open saved files again with open_document or get_workspace_state). For ATTACHED_UNAVAILABLE with details.reason=connection_lost, the operation may or may not have been applied: verify with get_document_info or get_document_preview before retrying a mutation. Read-only resources use pixora://document/current/... and pixora://workspace/documents; prompts contain ready-made workflows.".into(),
         ),
     ])
 }
@@ -428,7 +428,8 @@ impl McpServer {
         }
     }
 
-    /// Creates a server attached to a running Desktop AppHost with a generated
+    /// Creates a server attached to a running Desktop AppHost (or a lazy
+    /// client that reconnects when Desktop appears/restarts) with a generated
     /// per-instance secret and stderr logs.
     pub fn attached_with_logger(config: ServerConfig, client: AttachedClient, logger: Logger) -> Self {
         Self::attached_with_secret_and_logger(config, client, default_secret(), logger)

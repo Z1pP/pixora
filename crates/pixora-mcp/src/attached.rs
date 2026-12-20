@@ -6,6 +6,14 @@
 //! OS temp directory; the MCP adapter reads it and forwards every Application
 //! API operation to the shared in-process `PixoraApp` owned by Desktop.
 //!
+//! The client is resilient to the Desktop lifecycle:
+//! * `--attach auto` starts even when Desktop is not running yet and
+//!   returns structured `ATTACHED_UNAVAILABLE` tool errors until it appears;
+//! * a dead/restarted Desktop connection is dropped and re-resolved
+//!   automatically on the next tool call (newest reachable instance first);
+//! * unreachable/stale discovery files are probed in parallel with a short
+//!   loopback connect timeout and skipped.
+//!
 //! Wire protocol: newline-delimited JSON over loopback TCP.
 //! Request:  `{id, token, action:"execute"|"now", operation?, params?, options?}`
 //! Response: `{id, ok, result?|error?, server_time_ms}`
@@ -22,11 +30,21 @@ use pixora_app::{CallOptions, JsonValue, Principal};
 pub const ATTACH_PROTOCOL: &str = "pixora-attach/1";
 /// Environment override for the discovery directory (tests/isolated hosts).
 pub const INSTANCE_DIR_ENV: &str = "PIXORA_DESKTOP_INSTANCE_DIR";
+/// Structured Application API error code for an unreachable/lost Desktop.
+pub const ATTACHED_UNAVAILABLE: &str = "ATTACHED_UNAVAILABLE";
 /// Maximum discovery file size.
 const MAX_DISCOVERY_BYTES: usize = 64 * 1024;
 /// Maximum accepted response line from the AppHost RPC endpoint.
 const MAX_RESPONSE_LINE_BYTES: usize = 64 * 1024 * 1024;
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Upper bound of discovery files probed in one reconnect attempt (newest first).
+const MAX_PROBE_CANDIDATES: usize = 128;
+/// Loopback TCP connect timeout for each discovery candidate. A listening
+/// loopback endpoint accepts immediately; stale ports on Windows can take
+/// seconds to report refusal, so keep the probe short.
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
+/// Timeout for the `now` handshake right after connecting.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Read/write timeout for regular RPC requests.
 const IO_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// One published Desktop AppHost instance.
@@ -139,49 +157,75 @@ fn list_instances() -> Vec<AttachedInstance> {
     instances
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AttachTarget {
+    Auto,
+    Path(PathBuf),
+    InstanceId(String),
+}
+
+impl AttachTarget {
+    fn parse(reference: &str) -> Result<Self, String> {
+        let reference = reference.trim();
+        if reference.is_empty() {
+            return Err("--attach requires a non-empty instance reference".into());
+        }
+        if reference == "auto" || reference == "latest" {
+            return Ok(Self::Auto);
+        }
+        let direct = Path::new(reference);
+        let looks_like_path = reference.contains('/')
+            || reference.contains('\\')
+            || reference.ends_with(".json")
+            || direct.is_absolute();
+        if looks_like_path {
+            Ok(Self::Path(PathBuf::from(reference)))
+        } else {
+            Ok(Self::InstanceId(reference.to_string()))
+        }
+    }
+}
+
+fn resolve_target(target: &AttachTarget) -> Result<Vec<AttachedInstance>, String> {
+    match target {
+        AttachTarget::Auto => {
+            let all = list_instances();
+            if all.is_empty() {
+                return Err(format!(
+                    "No Pixora Desktop instance is published in {}; start pixora-desktop (attached RPC is enabled by default)",
+                    instance_dir().display()
+                ));
+            }
+            Ok(all)
+        }
+        AttachTarget::Path(path) => Ok(vec![read_instance_file(path)?]),
+        AttachTarget::InstanceId(id) => {
+            let candidate = instance_dir().join(format!("{id}.json"));
+            if candidate.is_file() {
+                return Ok(vec![read_instance_file(&candidate)?]);
+            }
+            let matches: Vec<AttachedInstance> = list_instances()
+                .into_iter()
+                .filter(|instance| instance.instance_id == *id)
+                .collect();
+            if matches.is_empty() {
+                return Err(format!(
+                    "No Pixora Desktop instance '{id}' was found in {}; start pixora-desktop or pass an instance id/path (or 'auto' to follow Desktop restarts)",
+                    instance_dir().display()
+                ));
+            }
+            Ok(matches)
+        }
+    }
+}
+
 /// Resolves `--attach <reference>`:
 /// * `auto` / `latest` — all published instances, newest first;
 /// * a path to a discovery file;
 /// * an instance id published in the discovery directory.
 pub fn resolve_instances(reference: &str) -> Result<Vec<AttachedInstance>, String> {
-    let reference = reference.trim();
-    if reference.is_empty() {
-        return Err("--attach requires a non-empty instance reference".into());
-    }
-    let direct = Path::new(reference);
-    let looks_like_path = reference.contains('/')
-        || reference.contains('\\')
-        || reference.ends_with(".json")
-        || direct.is_absolute();
-    if reference == "auto" || reference == "latest" {
-        let all = list_instances();
-        if all.is_empty() {
-            return Err(format!(
-                "No Pixora Desktop instance is published in {}; start pixora-desktop (attached RPC is enabled by default)",
-                instance_dir().display()
-            ));
-        }
-        return Ok(all);
-    }
-    if looks_like_path {
-        let instance = read_instance_file(direct)?;
-        return Ok(vec![instance]);
-    }
-    let candidate = instance_dir().join(format!("{reference}.json"));
-    if candidate.is_file() {
-        return Ok(vec![read_instance_file(&candidate)?]);
-    }
-    let matches: Vec<AttachedInstance> = list_instances()
-        .into_iter()
-        .filter(|instance| instance.instance_id == reference)
-        .collect();
-    if matches.is_empty() {
-        return Err(format!(
-            "No Pixora Desktop instance '{reference}' was found in {}; start pixora-desktop or pass an instance id/path (or 'auto')",
-            instance_dir().display()
-        ));
-    }
-    Ok(matches)
+    let target = AttachTarget::parse(reference)?;
+    resolve_target(&target)
 }
 
 fn system_time_ms() -> u64 {
@@ -245,43 +289,51 @@ fn options_json(options: &CallOptions) -> JsonValue {
     obj
 }
 
-fn envelope_error(code: &str, message: impl Into<String>, retryable: bool) -> JsonValue {
-    JsonValue::object([
-        ("ok", false.into()),
-        (
-            "error",
-            JsonValue::object([
-                ("code", code.to_string().into()),
-                ("message", message.into().into()),
-                ("retryable", retryable.into()),
-            ]),
-        ),
-    ])
+fn envelope_error(
+    code: &str,
+    message: impl Into<String>,
+    retryable: bool,
+    details: Option<JsonValue>,
+) -> JsonValue {
+    let mut error = JsonValue::object([
+        ("code", code.to_string().into()),
+        ("message", message.into().into()),
+        ("retryable", retryable.into()),
+    ]);
+    if let Some(details) = details {
+        error.insert("details", details);
+    }
+    JsonValue::object([("ok", false.into()), ("error", error)])
 }
 
-/// Connected client for a running Desktop AppHost.
-pub struct AttachedClient {
+// Keep the historical local error builder for adapter-internal failures.
+fn envelope_error_basic(code: &str, message: impl Into<String>, retryable: bool) -> JsonValue {
+    envelope_error(code, message, retryable, None)
+}
+
+enum RequestFailure {
+    Transport(String),
+    Host { code: String, message: String },
+}
+
+impl RequestFailure {
+    fn describe(&self) -> String {
+        match self {
+            RequestFailure::Transport(message) => message.clone(),
+            RequestFailure::Host { code, message } => format!("{code}: {message}"),
+        }
+    }
+}
+
+struct Connection {
     instance: AttachedInstance,
     reader: BufReader<TcpStream>,
     next_id: u64,
     last_server_time_ms: u64,
 }
 
-impl AttachedClient {
-    /// Connects to a published Desktop instance (`auto`, instance id or discovery path).
-    pub fn connect(reference: &str) -> Result<Self, String> {
-        let candidates = resolve_instances(reference)?;
-        let mut last_error: Option<String> = None;
-        for instance in candidates {
-            match Self::connect_instance(instance) {
-                Ok(client) => return Ok(client),
-                Err(error) => last_error = Some(error),
-            }
-        }
-        Err(last_error.unwrap_or_else(|| "No reachable Pixora Desktop instance found".into()))
-    }
-
-    fn connect_instance(instance: AttachedInstance) -> Result<Self, String> {
+impl Connection {
+    fn connect(instance: AttachedInstance) -> Result<Self, String> {
         let addr: SocketAddr = instance
             .addr
             .parse()
@@ -298,26 +350,22 @@ impl AttachedClient {
                 instance.instance_id, instance.addr
             )
         })?;
-        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
         let _ = stream.set_nodelay(true);
+        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+        let _ = stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
         let reader = BufReader::new(stream);
-        let mut client = Self {
+        let mut connection = Self {
             instance,
             reader,
             next_id: 1,
             last_server_time_ms: 0,
         };
         // Handshake: validates the token and learns the host clock.
-        client
-            .now_ms_checked()
-            .map_err(|message| format!("Attached AppHost handshake failed: {message}"))?;
-        Ok(client)
-    }
-
-    /// Metadata of the connected Desktop instance (never log the token).
-    pub fn instance(&self) -> &AttachedInstance {
-        &self.instance
+        connection
+            .request_raw("now", None, None, None)
+            .map_err(|error| format!("Attached AppHost handshake failed: {}", error.describe()))?;
+        let _ = connection.reader.get_ref().set_read_timeout(Some(IO_TIMEOUT));
+        Ok(connection)
     }
 
     fn read_response_line(&mut self) -> Result<String, String> {
@@ -337,13 +385,13 @@ impl AttachedClient {
         String::from_utf8(line).map_err(|_| "attached response is not valid UTF-8".to_string())
     }
 
-    fn request(
+    fn request_raw(
         &mut self,
         action: &str,
         operation: Option<&str>,
         params: Option<&JsonValue>,
         options: Option<&CallOptions>,
-    ) -> Result<JsonValue, String> {
+    ) -> Result<JsonValue, RequestFailure> {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         let mut obj = JsonValue::object([
@@ -364,12 +412,15 @@ impl AttachedClient {
             .get_mut()
             .write_all(text.as_bytes())
             .and_then(|_| self.reader.get_mut().flush())
-            .map_err(|error| format!("attached write error: {error}"))?;
-        let line = self.read_response_line()?;
-        let response = JsonValue::parse(line.trim())
-            .map_err(|error| format!("attached response is not valid JSON: {error:?}"))?;
+            .map_err(|error| RequestFailure::Transport(format!("attached write error: {error}")))?;
+        let line = self.read_response_line().map_err(RequestFailure::Transport)?;
+        let response = JsonValue::parse(line.trim()).map_err(|error| {
+            RequestFailure::Transport(format!("attached response is not valid JSON: {error:?}"))
+        })?;
         if response.as_object().is_none() {
-            return Err("attached response must be a JSON object".into());
+            return Err(RequestFailure::Transport(
+                "attached response must be a JSON object".into(),
+            ));
         }
         if let Some(server_time) = response.get("server_time_ms").and_then(JsonValue::as_i64) {
             if server_time >= 0 {
@@ -387,43 +438,268 @@ impl AttachedClient {
         let message = get_str(&error_obj, "message")
             .unwrap_or("Attached AppHost rejected the request")
             .to_string();
-        Err(format!("{code}: {message}"))
+        Err(RequestFailure::Host { code, message })
     }
+}
 
-    fn now_ms_checked(&mut self) -> Result<u64, String> {
-        let response = self.request("now", None, None, None)?;
-        Ok(response
-            .get("server_time_ms")
-            .and_then(JsonValue::as_i64)
-            .filter(|value| *value >= 0)
-            .map_or(self.last_server_time_ms, |value| value as u64))
+/// Connects to discovery candidates in parallel (newest first); returns the
+/// first one that answers the handshake. Stale/unreachable files are skipped.
+fn connect_first(candidates: &[AttachedInstance]) -> Result<Connection, String> {
+    if candidates.is_empty() {
+        return Err("No Pixora Desktop discovery candidates were provided".into());
     }
-
-    /// Host clock in epoch milliseconds (fetched from the attached AppHost).
-    pub(crate) fn now_ms(&mut self) -> u64 {
-        match self.now_ms_checked() {
-            Ok(now) => now,
-            Err(_) => {
-                if self.last_server_time_ms > 0 {
-                    self.last_server_time_ms
-                } else {
-                    system_time_ms()
+    let capped = &candidates[..candidates.len().min(MAX_PROBE_CANDIDATES)];
+    if capped.len() == 1 {
+        return Connection::connect(capped[0].clone());
+    }
+    let results: Vec<Result<Connection, String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = capped
+            .iter()
+            .cloned()
+            .map(|instance| scope.spawn(move || Connection::connect(instance)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| Err("Attached AppHost probe thread panicked".into()))
+            })
+            .collect()
+    });
+    let mut first_error: Option<String> = None;
+    for result in results {
+        match result {
+            Ok(connection) => return Ok(connection),
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
                 }
+            }
+        }
+    }
+    let newest = &capped[0];
+    Err(format!(
+        "No reachable Pixora Desktop instance among {} published candidate(s) in {} (newest '{}' at {}): {}",
+        capped.len(),
+        instance_dir().display(),
+        newest.instance_id,
+        newest.addr,
+        first_error.unwrap_or_else(|| "unknown connection error".into())
+    ))
+}
+
+/// Connected client for a running Desktop AppHost, with lazy discovery and
+/// automatic reconnect support.
+pub struct AttachedClient {
+    reference: String,
+    target: AttachTarget,
+    connection: Option<Connection>,
+    last_instance_id: Option<String>,
+    last_error: Option<String>,
+}
+
+impl AttachedClient {
+    /// Connects eagerly to a published Desktop instance (`auto`, instance id
+    /// or discovery path). Fails when the reference is invalid or unreachable.
+    pub fn connect(reference: &str) -> Result<Self, String> {
+        let reference = reference.trim();
+        let target = AttachTarget::parse(reference)?;
+        let candidates = resolve_target(&target)?;
+        let connection = connect_first(&candidates)?;
+        let last_instance_id = Some(connection.instance.instance_id.clone());
+        Ok(Self {
+            reference: reference.to_string(),
+            target,
+            connection: Some(connection),
+            last_instance_id,
+            last_error: None,
+        })
+    }
+
+    /// Creates a lazy attached client: tries to connect once at startup but
+    /// never fails when Desktop is not running yet. Every tool call retries
+    /// discovery/reconnect automatically.
+    pub fn lazy(reference: &str) -> Result<Self, String> {
+        let reference = reference.trim();
+        let target = AttachTarget::parse(reference)?;
+        let mut client = Self {
+            reference: reference.to_string(),
+            target,
+            connection: None,
+            last_instance_id: None,
+            last_error: None,
+        };
+        let _ = client.try_connect();
+        Ok(client)
+    }
+
+    /// Original `--attach` reference (without credentials).
+    pub fn reference(&self) -> &str {
+        &self.reference
+    }
+
+    /// Whether a Desktop AppHost connection is currently open.
+    pub fn is_connected(&self) -> bool {
+        self.connection.is_some()
+    }
+
+    /// Metadata of the connected Desktop instance, if connected (never log the token).
+    pub fn instance(&self) -> Option<&AttachedInstance> {
+        self.connection.as_ref().map(|connection| &connection.instance)
+    }
+
+    /// Last attach/connection error (safe to log; never contains the token).
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
+    fn try_connect(&mut self) -> Result<(), String> {
+        match resolve_target(&self.target).and_then(|candidates| connect_first(&candidates)) {
+            Ok(connection) => {
+                self.last_instance_id = Some(connection.instance.instance_id.clone());
+                self.connection = Some(connection);
+                self.last_error = None;
+                Ok(())
+            }
+            Err(error) => {
+                self.last_error = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    fn details(
+        &self,
+        operation: &str,
+        reason: &str,
+        retryable: bool,
+        instance_id: Option<String>,
+    ) -> JsonValue {
+        let hint = if reason == "connection_lost" || reason == "attached_auth_failed" {
+            "The operation may or may not have been applied. Verify state (get_document_info, get_document_preview) before retrying a mutation; this MCP server reconnects automatically on the next tool call."
+        } else if reason == "desktop_unavailable" {
+            "Start Pixora Desktop (pixora-desktop-native or pixora-desktop) and retry the same tool call; this MCP server stays running and reconnects automatically. Use --attach auto to follow Desktop restarts, or --headless --workspace <dir> to work without Desktop."
+        } else {
+            "Check the tool arguments or Desktop state and retry."
+        };
+        JsonValue::object([
+            ("operation", operation.to_string().into()),
+            ("reason", reason.to_string().into()),
+            ("attach_reference", self.reference.clone().into()),
+            (
+                "instance_id",
+                instance_id.map_or(JsonValue::Null, JsonValue::String),
+            ),
+            (
+                "discovery_dir",
+                instance_dir().to_string_lossy().into_owned().into(),
+            ),
+            ("retryable", retryable.into()),
+            ("hint", hint.to_string().into()),
+        ])
+    }
+
+    fn unavailable_envelope(
+        &self,
+        operation: &str,
+        reason: &str,
+        message: &str,
+        instance_id: Option<String>,
+    ) -> JsonValue {
+        let text = if reason == "connection_lost" {
+            format!(
+                "Lost connection to Pixora Desktop while executing {operation}: {message}. The operation may or may not have been applied; verify state before retrying a mutation. The MCP server reconnects automatically on the next tool call."
+            )
+        } else {
+            format!(
+                "Pixora Desktop is not running or not reachable for {operation}: {message}. Start Pixora Desktop and retry the same tool call; the MCP server reconnects automatically."
+            )
+        };
+        envelope_error(
+            ATTACHED_UNAVAILABLE,
+            text,
+            true,
+            Some(self.details(operation, reason, true, instance_id)),
+        )
+    }
+
+    /// Host clock in epoch milliseconds. When Desktop is unreachable the local
+    /// system clock is used so rate-limit windows keep advancing.
+    pub(crate) fn now_ms(&mut self) -> u64 {
+        if self.connection.is_none() {
+            return system_time_ms();
+        }
+        let result = {
+            let connection = self.connection.as_mut().expect("connection checked");
+            connection
+                .request_raw("now", None, None, None)
+                .map(|_| connection.last_server_time_ms)
+        };
+        match result {
+            Ok(now) => now,
+            Err(failure) => {
+                if let Some(connection) = self.connection.take() {
+                    self.last_instance_id = Some(connection.instance.instance_id);
+                }
+                self.last_error = Some(failure.describe());
+                system_time_ms()
             }
         }
     }
 
     /// Forwards one Application API operation to the attached AppHost.
     pub(crate) fn execute(&mut self, operation: &str, params: JsonValue, options: &CallOptions) -> JsonValue {
-        match self.request("execute", Some(operation), Some(&params), Some(options)) {
+        if self.connection.is_none() {
+            if let Err(error) = self.try_connect() {
+                let instance_id = self.last_instance_id.clone();
+                return self.unavailable_envelope(operation, "desktop_unavailable", &error, instance_id);
+            }
+        }
+        let result = {
+            let connection = self.connection.as_mut().expect("connection established");
+            connection.request_raw("execute", Some(operation), Some(&params), Some(options))
+        };
+        match result {
             Ok(response) => response.get("result").cloned().unwrap_or_else(|| {
-                envelope_error("INTERNAL_ERROR", "Attached response has no result", false)
+                envelope_error_basic("INTERNAL_ERROR", "Attached response has no result", false)
             }),
-            Err(message) => envelope_error(
-                "ATTACHED_UNAVAILABLE",
-                format!("Attached AppHost request failed: {message}"),
-                true,
-            ),
+            Err(RequestFailure::Transport(message)) => {
+                let instance_id = self
+                    .connection
+                    .take()
+                    .map(|connection| connection.instance.instance_id);
+                if let Some(id) = &instance_id {
+                    self.last_instance_id = Some(id.clone());
+                }
+                self.last_error = Some(message.clone());
+                self.unavailable_envelope(operation, "connection_lost", &message, instance_id)
+            }
+            Err(RequestFailure::Host { code, message }) => {
+                if code == "UNAUTHORIZED" {
+                    if let Some(connection) = self.connection.take() {
+                        self.last_instance_id = Some(connection.instance.instance_id);
+                    }
+                    self.last_error = Some(format!("{code}: {message}"));
+                    let instance_id = self.last_instance_id.clone();
+                    envelope_error(
+                        &code,
+                        format!(
+                            "Attached Pixora Desktop rejected {operation}: {message}. Retry to reconnect; if the problem persists, restart Pixora Desktop and retry."
+                        ),
+                        true,
+                        Some(self.details(operation, "attached_auth_failed", true, instance_id)),
+                    )
+                } else {
+                    let instance_id = self.last_instance_id.clone();
+                    envelope_error(
+                        &code,
+                        format!("Attached Pixora Desktop rejected {operation}: {message}"),
+                        false,
+                        Some(self.details(operation, "host_rejected", false, instance_id)),
+                    )
+                }
+            }
         }
     }
 }

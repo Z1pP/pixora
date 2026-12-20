@@ -388,13 +388,17 @@ fn p_nullable_layer_ref(desc: &str) -> JsonValue {
         ),
     ])
 }
-fn p_transparent_or_color() -> JsonValue {
-    JsonValue::array([
-        JsonValue::object([
-            ("const", "transparent".into()),
-            ("description", "Transparent background.".into()),
-        ]),
-        p_ref("HexColor", "Opaque/custom background color."),
+fn p_transparent_or_color(desc: &str) -> JsonValue {
+    // Flat string schema (instead of oneOf const/HexColor): the lightweight
+    // validator does not evaluate `pattern`, so a const+ref oneOf would match
+    // both branches for "transparent". The Application API validates the value.
+    JsonValue::object([
+        ("type", "string".into()),
+        (
+            "pattern",
+            "^(transparent|#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8}))$".into(),
+        ),
+        ("description", desc.into()),
     ])
 }
 
@@ -1035,20 +1039,20 @@ pub fn catalog() -> Vec<ToolDef> {
                     "sheet",
                     p_object(
                         vec![
-                            ("type", with_default(p_enum(&["horizontal", "vertical", "rows", "columns", "packed"], "Spritesheet layout; packed is not supported in P4."), "horizontal".into())),
+                            ("type", with_default(p_enum(&["horizontal", "vertical", "rows", "columns", "packed"], "Spritesheet layout for preview; packed is only supported by export_spritesheet."), "horizontal".into())),
                             ("columns", p_int(1, 4096, "Number of columns.")),
                             ("rows", p_int(1, 4096, "Number of rows (mutually exclusive with columns).")),
                             ("border_padding", with_default(p_int(0, 1024, "Padding around the sheet border."), 0.into())),
                             ("shape_padding", with_default(p_int(0, 1024, "Padding around each cell shape."), 0.into())),
                             ("inner_padding", with_default(p_int(0, 1024, "Padding between cells."), 0.into())),
-                            ("trim", with_default(p_bool("Trim cells (unsupported in P4)."), false.into())),
+                            ("trim", with_default(p_bool("Trim cells (preview does not support trim=true; use export_spritesheet for trimmed sheets)."), false.into())),
                             ("extrude", with_default(p_int(0, 16, "Edge extrusion in pixels (<= shape_padding)."), 0.into())),
                             ("ignore_empty", with_default(p_bool("Skip fully transparent frames."), false.into())),
-                            ("power_of_two", with_default(p_bool("Pad to power-of-two dimensions (unsupported in P4)."), false.into())),
+                            ("power_of_two", with_default(p_bool("Pad to power-of-two dimensions (preview does not support this; use export_spritesheet)."), false.into())),
                             ("frame_ids", p_array(p_ref("FrameId", "Frame handle."), 1, 2000, "Explicit frame selection.")),
                             ("frame_indices", p_array(p_int_min(0, "Frame index."), 1, 2000, "Frame indices selection.")),
                             ("tag_id", p_ref("TagId", "Animation tag whose frames are used.")),
-                            ("use_tag_repeat", with_default(p_bool("Reserved tag repeat expansion (ignored in P4)."), false.into())),
+                            ("use_tag_repeat", with_default(p_bool("Accepted for compatibility; tag repeat expansion is applied by export_spritesheet, not preview."), false.into())),
                             ("layer_id", p_layer_id()),
                         ],
                         &[],
@@ -1974,10 +1978,9 @@ pub fn catalog() -> Vec<ToolDef> {
                 (
                     "background",
                     with_default(
-                        JsonValue::object([
-                            ("description", "Background: \"transparent\" (default) or a hex color #RRGGBB/#RRGGBBAA baked into RGB/alpha.".into()),
-                            ("oneOf", p_transparent_or_color()),
-                        ]),
+                        p_transparent_or_color(
+                            "Background: \"transparent\" (default) or a hex color #RRGGBB/#RRGGBBAA baked into RGB/alpha.",
+                        ),
                         "transparent".into(),
                     ),
                 ),
@@ -2017,10 +2020,9 @@ pub fn catalog() -> Vec<ToolDef> {
                 (
                     "background",
                     with_default(
-                        JsonValue::object([
-                            ("description", "\"transparent\" (default) or a hex color background.".into()),
-                            ("oneOf", p_transparent_or_color()),
-                        ]),
+                        p_transparent_or_color(
+                            "\"transparent\" (default) or a hex color background.",
+                        ),
                         "transparent".into(),
                     ),
                 ),
@@ -2080,10 +2082,9 @@ pub fn catalog() -> Vec<ToolDef> {
                 (
                     "background",
                     with_default(
-                        JsonValue::object([
-                            ("description", "\"transparent\" (default) or a hex color background.".into()),
-                            ("oneOf", p_transparent_or_color()),
-                        ]),
+                        p_transparent_or_color(
+                            "\"transparent\" (default) or a hex color background.",
+                        ),
                         "transparent".into(),
                     ),
                 ),

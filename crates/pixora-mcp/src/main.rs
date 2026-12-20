@@ -29,7 +29,10 @@ OPTIONS:
     --headless                Run with an embedded in-memory AppHost (default).
     --attach <instance>       Attach to a running Pixora Desktop AppHost instead of an
                               embedded headless AppHost. Accepts an instance id, a
-                              discovery JSON path or `auto` (newest published instance).
+                              discovery JSON path or `auto`/`latest` (newest published
+                              instance, following Desktop restarts). When Desktop is
+                              not running yet the server still starts and reconnects
+                              automatically on later tool calls.
     --instance <instance>     Alias of --attach.
     --profile <name>          Launch profile: viewer (read-only), artist (default), exporter (read/export).
     --read-only               Narrow the selected profile to read-only scopes.
@@ -43,7 +46,11 @@ OPTIONS:
 HTTP authentication reads the bearer token from the PIXORA_MCP_TOKEN environment
 variable (at least 32 characters); tokens are never accepted from argv or query strings.
 Attached mode discovers a per-run Desktop instance via its local discovery file
-(override the directory with PIXORA_DESKTOP_INSTANCE_DIR).
+(override the directory with PIXORA_DESKTOP_INSTANCE_DIR). With `--attach auto`
+the MCP server starts even if Desktop is not running, retries discovery on each
+tool call, and reconnects automatically when Desktop starts or restarts; while
+Desktop is unavailable tools return ATTACHED_UNAVAILABLE (retryable=true) with
+structured recovery hints instead of terminating the server.
 ";
 
 enum CliTransport {
@@ -225,7 +232,7 @@ enum PreparedBackend {
 
 fn prepare_backend(config: &ServerConfig, attach: Option<&str>) -> Result<PreparedBackend, String> {
     match attach {
-        Some(reference) => AttachedClient::connect(reference)
+        Some(reference) => AttachedClient::lazy(reference)
             .map(|client| PreparedBackend::Attached(Box::new(client)))
             .map_err(|error| format!("Cannot attach to Pixora Desktop: {error}")),
         None => build_app(config).map(|app| PreparedBackend::Local(Box::new(app))),
@@ -236,7 +243,7 @@ fn log_started(
     logger: &Logger,
     transport: &str,
     config: &ServerConfig,
-    attach_instance: Option<&str>,
+    attach: Option<(&str, Option<&str>, bool)>,
     extra: Vec<(&str, JsonValue)>,
 ) {
     let mut fields: BTreeMap<String, JsonValue> = BTreeMap::new();
@@ -244,9 +251,13 @@ fn log_started(
     fields.insert("profile".into(), config.profile.as_str().into());
     fields.insert("read_only".into(), config.read_only.into());
     fields.insert("server".into(), pixora_mcp::SERVER_NAME.into());
-    if let Some(instance_id) = attach_instance {
+    if let Some((reference, instance_id, connected)) = attach {
         fields.insert("attached".into(), true.into());
-        fields.insert("instance_id".into(), instance_id.into());
+        fields.insert("attach_reference".into(), reference.into());
+        fields.insert("attached_connected".into(), connected.into());
+        if let Some(instance_id) = instance_id {
+            fields.insert("instance_id".into(), instance_id.into());
+        }
     }
     for (key, value) in extra {
         fields.insert(key.into(), value);
@@ -260,21 +271,22 @@ fn run() -> Result<(), String> {
         return Ok(());
     };
     let prepared = prepare_backend(&cli.config, cli.attach.as_deref())?;
-    let attach_instance = match &prepared {
-        PreparedBackend::Attached(client) => Some(client.instance().instance_id.clone()),
+    let attach_meta = match &prepared {
+        PreparedBackend::Attached(client) => Some((
+            client.reference().to_string(),
+            client.instance().map(|instance| instance.instance_id.clone()),
+            client.is_connected(),
+        )),
         PreparedBackend::Local(_) => None,
     };
+    let attach_fields = attach_meta
+        .as_ref()
+        .map(|(reference, instance_id, connected)| (reference.as_str(), instance_id.as_deref(), *connected));
     let logger = Logger::new(StderrLogSink, cli.log_level);
     match cli.transport {
         CliTransport::Stdio => {
             let max_line_bytes = cli.config.max_line_bytes;
-            log_started(
-                &logger,
-                "stdio",
-                &cli.config,
-                attach_instance.as_deref(),
-                Vec::new(),
-            );
+            log_started(&logger, "stdio", &cli.config, attach_fields, Vec::new());
             let mut server = match prepared {
                 PreparedBackend::Local(app) => McpServer::with_logger(cli.config, *app, logger),
                 PreparedBackend::Attached(client) => {
@@ -303,7 +315,7 @@ fn run() -> Result<(), String> {
                 &logger,
                 "http",
                 &cli.config,
-                attach_instance.as_deref(),
+                attach_fields,
                 vec![
                     ("bind", local.ip().to_string().into()),
                     ("port", i64::from(local.port()).into()),

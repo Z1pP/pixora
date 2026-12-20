@@ -2,14 +2,17 @@
 //! CLI `--attach <discovery.json>` over stdio and forwarding of tool calls to
 //! a loopback AppHost RPC endpoint.
 
-use std::io::{BufRead, BufReader, BufWriter, Write};
-use std::net::TcpListener;
+use std::io::{BufRead, BufReader, BufWriter, ErrorKind, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use pixora_app::JsonValue;
-use pixora_mcp::{AttachedClient, ATTACH_PROTOCOL};
+use pixora_mcp::{AttachedClient, ATTACHED_UNAVAILABLE, ATTACH_PROTOCOL};
 
 fn obj(pairs: Vec<(&str, JsonValue)>) -> JsonValue {
     JsonValue::object(pairs)
@@ -80,18 +83,22 @@ fn n(value: &JsonValue, path: &str) -> i64 {
         .unwrap_or_else(|| panic!("'{path}' is not an int"))
 }
 
-fn write_discovery(path: &std::path::Path, addr: &str, token: &str) {
+fn write_discovery_with(path: &Path, instance_id: &str, addr: &str, token: &str, created_at_ms: i64) {
     let discovery = obj(vec![
         ("protocol", ATTACH_PROTOCOL.into()),
-        ("instance_id", "mock-desktop-1".into()),
+        ("instance_id", instance_id.into()),
         ("app", "pixora-desktop".into()),
         ("version", "0.1.0".into()),
         ("pid", 4242.into()),
         ("addr", addr.into()),
         ("token", token.into()),
-        ("created_at_ms", 1_700_000_000_000i64.into()),
+        ("created_at_ms", created_at_ms.into()),
     ]);
     std::fs::write(path, discovery.to_json_string()).expect("write discovery");
+}
+
+fn write_discovery(path: &Path, addr: &str, token: &str) {
+    write_discovery_with(path, "mock-desktop-1", addr, token, 1_700_000_000_000);
 }
 
 fn mock_apphost(listener: TcpListener, token: String, captured: Arc<Mutex<Vec<JsonValue>>>) {
@@ -491,4 +498,428 @@ fn attached_cli_forwards_tool_calls_and_transactions_over_discovery_file() {
     assert_eq!(n(draw_exec, "params.x"), 2);
     let draw_origin_task = at(draw_exec, "options.origin.task_id").and_then(JsonValue::as_str);
     assert_eq!(draw_origin_task, None);
+}
+
+fn mock_operation_envelope(operation: &str, label: &str) -> JsonValue {
+    match operation {
+        "create_document" => obj(vec![
+            ("ok", true.into()),
+            (
+                "data",
+                obj(vec![
+                    ("document_id", "doc_attached_1".into()),
+                    ("revision", 1.into()),
+                    ("title", label.into()),
+                ]),
+            ),
+            ("meta", obj(vec![])),
+        ]),
+        "get_document_info" => obj(vec![
+            ("ok", true.into()),
+            (
+                "data",
+                obj(vec![
+                    ("document_id", "doc_attached_1".into()),
+                    ("revision", 7.into()),
+                    ("title", label.into()),
+                ]),
+            ),
+            ("meta", obj(vec![])),
+        ]),
+        other => obj(vec![
+            ("ok", false.into()),
+            (
+                "error",
+                obj(vec![
+                    ("code", "INVALID_ARGUMENT".into()),
+                    ("message", format!("mock has no operation {other}").into()),
+                ]),
+            ),
+        ]),
+    }
+}
+
+fn handle_mock_host_connection(
+    stream: TcpStream,
+    token: String,
+    captured: Arc<Mutex<Vec<JsonValue>>>,
+    stop: Arc<AtomicBool>,
+    label: String,
+) {
+    let read_stream = match stream.try_clone() {
+        Ok(stream) => stream,
+        Err(_) => return,
+    };
+    let _ = read_stream.set_read_timeout(Some(Duration::from_millis(100)));
+    let mut reader = BufReader::new(read_stream);
+    let mut writer = stream;
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted
+                ) =>
+            {
+                continue;
+            }
+            Err(_) => break,
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(request) = JsonValue::parse(trimmed) else {
+            break;
+        };
+        captured
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(request.clone());
+        let id = request.get("id").cloned().unwrap_or(JsonValue::Null);
+        let action = request.get("action").and_then(JsonValue::as_str).unwrap_or("");
+        let supplied = request.get("token").and_then(JsonValue::as_str).unwrap_or("");
+        let response = if supplied != token {
+            obj(vec![
+                ("id", id),
+                ("ok", false.into()),
+                (
+                    "error",
+                    obj(vec![
+                        ("code", "UNAUTHORIZED".into()),
+                        ("message", "Attached AppHost token is required".into()),
+                    ]),
+                ),
+            ])
+        } else if action == "now" {
+            obj(vec![
+                ("id", id),
+                ("ok", true.into()),
+                ("result", JsonValue::Null),
+                ("server_time_ms", 1_700_000_000_123i64.into()),
+            ])
+        } else {
+            let operation = request.get("operation").and_then(JsonValue::as_str).unwrap_or("");
+            let envelope = mock_operation_envelope(operation, &label);
+            obj(vec![
+                ("id", id),
+                ("ok", true.into()),
+                ("result", envelope),
+                ("server_time_ms", 1_700_000_000_456i64.into()),
+            ])
+        };
+        let mut out = response.to_json_string();
+        out.push('\n');
+        if writer
+            .write_all(out.as_bytes())
+            .and_then(|_| writer.flush())
+            .is_err()
+        {
+            break;
+        }
+    }
+}
+
+struct MockHost {
+    addr: String,
+    token: String,
+    captured: Arc<Mutex<Vec<JsonValue>>>,
+    stop: Arc<AtomicBool>,
+    streams: Arc<Mutex<Vec<TcpStream>>>,
+    accept_thread: Option<thread::JoinHandle<()>>,
+}
+
+impl MockHost {
+    fn start(label: &'static str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock host");
+        listener.set_nonblocking(true).expect("nonblocking mock host");
+        let addr = listener.local_addr().expect("mock host addr").to_string();
+        let token = format!("{label}_token_0123456789abcdef0123456789abcdef");
+        let captured = Arc::new(Mutex::new(Vec::<JsonValue>::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let streams = Arc::new(Mutex::new(Vec::<TcpStream>::new()));
+        let thread_captured = Arc::clone(&captured);
+        let thread_stop = Arc::clone(&stop);
+        let thread_streams = Arc::clone(&streams);
+        let thread_token = token.clone();
+        let accept_thread = thread::spawn(move || {
+            while !thread_stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_nodelay(true);
+                        if let Ok(clone) = stream.try_clone() {
+                            thread_streams
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .push(clone);
+                        }
+                        let conn_captured = Arc::clone(&thread_captured);
+                        let conn_stop = Arc::clone(&thread_stop);
+                        let conn_token = thread_token.clone();
+                        let conn_label = label.to_string();
+                        let _ = thread::Builder::new()
+                            .name("mock-host-conn".into())
+                            .spawn(move || {
+                                handle_mock_host_connection(
+                                    stream,
+                                    conn_token,
+                                    conn_captured,
+                                    conn_stop,
+                                    conn_label,
+                                );
+                            });
+                    }
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            addr,
+            token,
+            captured,
+            stop,
+            streams,
+            accept_thread: Some(accept_thread),
+        }
+    }
+
+    fn publish(&self, dir: &Path, file_name: &str, instance_id: &str, created_at_ms: i64) -> PathBuf {
+        let path = dir.join(file_name);
+        write_discovery_with(&path, instance_id, &self.addr, &self.token, created_at_ms);
+        path
+    }
+
+    fn stop(&mut self) -> Vec<JsonValue> {
+        if let Some(handle) = self.accept_thread.take() {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Ok(streams) = self.streams.lock() {
+                for stream in streams.iter() {
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                }
+            }
+            let _ = handle.join();
+            if let Ok(streams) = self.streams.lock() {
+                for stream in streams.iter() {
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                }
+            }
+            thread::sleep(Duration::from_millis(30));
+        }
+        self.captured
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+impl Drop for MockHost {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
+#[test]
+fn attached_cli_lazy_connect_auto_reconnects_and_skips_stale_discovery() {
+    let ws = pixora_testkit::TempWorkspace::new("p9-mcp-attach-lazy");
+    let instances = ws.path("instances");
+    std::fs::create_dir_all(&instances).expect("instances dir");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pixora-mcp"))
+        .args([
+            "--transport",
+            "stdio",
+            "--attach",
+            "auto",
+            "--profile",
+            "artist",
+            "--log-level",
+            "error",
+        ])
+        .env("PIXORA_DESKTOP_INSTANCE_DIR", &instances)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn lazy attached pixora-mcp");
+    let mut writer = BufWriter::new(child.stdin.take().expect("stdin"));
+    let mut reader = BufReader::new(child.stdout.take().expect("stdout"));
+
+    let discover = mcp_request(&mut writer, &mut reader, 1, "server/discover", obj(vec![]));
+    assert_eq!(s(&discover, "result.protocolVersions.0"), "2026-07-28");
+    assert!(s(&discover, "result.instructions").contains("ATTACHED_UNAVAILABLE"));
+    assert!(s(&discover, "result.instructions").contains("reconnects automatically"));
+
+    // Tool call without a running Desktop: structured retryable error and the
+    // MCP server process stays alive for later reconnects.
+    let unavailable = mcp_request(
+        &mut writer,
+        &mut reader,
+        2,
+        "tools/call",
+        obj(vec![
+            ("name", "create_document".into()),
+            (
+                "arguments",
+                obj(vec![
+                    ("width", 16.into()),
+                    ("height", 16.into()),
+                    ("color_mode", "rgba".into()),
+                    ("name", "Lazy".into()),
+                ]),
+            ),
+        ]),
+    );
+    assert!(
+        b(&unavailable, "result.isError"),
+        "expected tool error: {}",
+        unavailable.to_json_string()
+    );
+    let envelope = unavailable
+        .get("result")
+        .and_then(|result| result.get("structuredContent"))
+        .expect("structured error envelope");
+    assert_eq!(s(envelope, "error.code"), ATTACHED_UNAVAILABLE);
+    assert!(b(envelope, "error.retryable"));
+    assert_eq!(s(envelope, "error.details.reason"), "desktop_unavailable");
+    assert_eq!(s(envelope, "error.details.attach_reference"), "auto");
+    assert_eq!(s(envelope, "meta.tool"), "create_document");
+    assert!(s(envelope, "error.message").contains("Pixora Desktop"));
+    assert!(s(envelope, "error.message").contains("reconnects automatically"));
+    assert!(
+        s(envelope, "error.details.hint").contains("Start Pixora Desktop"),
+        "hint: {}",
+        s(envelope, "error.details.hint")
+    );
+    assert!(
+        child.try_wait().expect("try_wait").is_none(),
+        "MCP server must stay alive while Desktop is absent"
+    );
+
+    // Desktop A starts after the MCP server; the next tool call connects lazily.
+    let mut host_a = MockHost::start("host-a");
+    let file_a = host_a.publish(&instances, "desktop-mock-a.json", "desktop-mock-a", 2_000);
+    let create = mcp_request(
+        &mut writer,
+        &mut reader,
+        3,
+        "tools/call",
+        obj(vec![
+            ("name", "create_document".into()),
+            (
+                "arguments",
+                obj(vec![
+                    ("width", 16.into()),
+                    ("height", 16.into()),
+                    ("color_mode", "rgba".into()),
+                    ("name", "Lazy".into()),
+                ]),
+            ),
+        ]),
+    );
+    assert!(
+        !b(&create, "result.isError"),
+        "lazy connect failed: {}",
+        create.to_json_string()
+    );
+    assert_eq!(
+        s(&create, "result.structuredContent.data.document_id"),
+        "doc_attached_1"
+    );
+    assert_eq!(s(&create, "result.structuredContent.data.title"), "host-a");
+
+    // Desktop A exits, Desktop B starts, and a newer stale discovery file points
+    // nowhere: the next call reconnects to B while skipping the stale candidate.
+    let captured_a = host_a.stop();
+    assert!(captured_a
+        .iter()
+        .any(|req| req.get("operation").and_then(JsonValue::as_str) == Some("create_document")));
+    let _ = std::fs::remove_file(&file_a);
+    let mut host_b = MockHost::start("host-b");
+    let _ = host_b.publish(&instances, "desktop-mock-b.json", "desktop-mock-b", 3_000);
+    let dead_port = {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("reserve dead port");
+        let addr = listener.local_addr().expect("dead port addr");
+        drop(listener);
+        addr.to_string()
+    };
+    write_discovery_with(
+        &instances.join("desktop-stale.json"),
+        "desktop-stale",
+        &dead_port,
+        "stale_token_0123456789abcdef0123456789abcdef",
+        9_000,
+    );
+    let info = mcp_request(
+        &mut writer,
+        &mut reader,
+        4,
+        "tools/call",
+        obj(vec![
+            ("name", "get_document_info".into()),
+            ("arguments", obj(vec![("document_id", "doc_attached_1".into())])),
+        ]),
+    );
+    assert!(
+        !b(&info, "result.isError"),
+        "auto reconnect failed: {}",
+        info.to_json_string()
+    );
+    assert_eq!(s(&info, "result.structuredContent.data.title"), "host-b");
+    assert_eq!(n(&info, "result.structuredContent.data.revision"), 7);
+
+    // Desktop B disappears: the next call returns retryable ATTACHED_UNAVAILABLE
+    // again (and never leaks discovery tokens), while the process stays alive.
+    let captured_b = host_b.stop();
+    assert!(captured_b
+        .iter()
+        .any(|req| req.get("operation").and_then(JsonValue::as_str) == Some("get_document_info")));
+    let after_down = mcp_request(
+        &mut writer,
+        &mut reader,
+        5,
+        "tools/call",
+        obj(vec![
+            ("name", "get_document_info".into()),
+            ("arguments", obj(vec![("document_id", "doc_attached_1".into())])),
+        ]),
+    );
+    assert!(
+        b(&after_down, "result.isError"),
+        "expected unavailable error: {}",
+        after_down.to_json_string()
+    );
+    let down_env = after_down
+        .get("result")
+        .and_then(|result| result.get("structuredContent"))
+        .expect("envelope");
+    assert_eq!(s(down_env, "error.code"), ATTACHED_UNAVAILABLE);
+    assert!(b(down_env, "error.retryable"));
+    let reason = s(down_env, "error.details.reason");
+    assert!(
+        reason == "connection_lost" || reason == "desktop_unavailable",
+        "unexpected reason: {reason}"
+    );
+    let serialized = after_down.to_json_string();
+    assert!(!serialized.contains("host-a_token"));
+    assert!(!serialized.contains("host-b_token"));
+    assert!(!serialized.contains("stale_token"));
+    assert!(child.try_wait().expect("try_wait").is_none());
+
+    drop(writer);
+    let output = child.wait_with_output().expect("wait lazy attached pixora-mcp");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    drop(host_b);
 }

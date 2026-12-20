@@ -9,7 +9,10 @@
 //!   loopback Streamable HTTP transport and an in-memory transport for
 //!   protocol/parity tests;
 //! * launch profiles (`viewer`, `artist`, `exporter`) that only narrow the
-//!   Application API scopes (never `lease:revoke`).
+//!   Application API scopes (never `lease:revoke`);
+//! * resilient attached mode (`--attach`): lazy discovery/connect when Desktop
+//!   starts later, automatic reconnect after Desktop restarts, and structured
+//!   `ATTACHED_UNAVAILABLE` errors with recovery hints while offline.
 //!
 //! The adapter contains no geometry, rendering, history or file-format logic:
 //! every tool call maps to `PixoraApp::execute`.
@@ -30,7 +33,9 @@ mod server;
 pub mod transport;
 pub mod util;
 
-pub use attached::{AttachedClient, AttachedInstance, ATTACH_PROTOCOL, INSTANCE_DIR_ENV};
+pub use attached::{
+    AttachedClient, AttachedInstance, ATTACHED_UNAVAILABLE, ATTACH_PROTOCOL, INSTANCE_DIR_ENV,
+};
 pub use catalog::{catalog, catalog_len, find_tool, ToolDef};
 pub use config::{Profile, ServerConfig, DEFAULT_CONFIRMATION_STATE_TTL_MS, DEFAULT_MAX_LINE_BYTES};
 pub use http::{

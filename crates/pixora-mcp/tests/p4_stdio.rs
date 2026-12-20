@@ -647,14 +647,6 @@ fn stdio_cli_contract_and_read_only_process() {
         (vec!["--legacy-compat", "2025-11-25"], "2025-11-25"),
         (vec!["--transport", "sse"], "not supported"),
         (
-            vec!["--transport=stdio", "--attach", "auto"],
-            "No Pixora Desktop instance is published",
-        ),
-        (
-            vec!["--instance", "default"],
-            "No Pixora Desktop instance 'default' was found",
-        ),
-        (
             vec!["--attach", "auto", "--headless"],
             "--headless cannot be combined with --attach",
         ),
@@ -686,6 +678,34 @@ fn stdio_cli_contract_and_read_only_process() {
             "args {args:?} stderr missing {needle:?}: {stderr}"
         );
     }
+
+    // Attached mode is lazy: no Desktop instance at startup must not terminate
+    // the MCP server; discovery/connect is retried when tools are called.
+    let pending_attach = run_cli(&["--transport=stdio", "--attach", "auto", "--log-level", "warn"]);
+    assert_eq!(pending_attach.status.code(), Some(0));
+    assert!(pending_attach.stdout.is_empty());
+    assert!(
+        pending_attach.stderr.is_empty(),
+        "warn level must suppress info logs: {}",
+        String::from_utf8_lossy(&pending_attach.stderr)
+    );
+    let pending_instance = run_cli(&["--instance", "default", "--log-level", "warn"]);
+    assert_eq!(pending_instance.status.code(), Some(0));
+    assert!(pending_instance.stdout.is_empty());
+    let attached_started = run_cli(&["--transport", "stdio", "--attach", "auto"]);
+    assert_eq!(attached_started.status.code(), Some(0));
+    let attached_stderr = String::from_utf8_lossy(&attached_started.stderr);
+    let attached_lines: Vec<&str> = attached_stderr
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    assert_eq!(attached_lines.len(), 1, "expected one startup log line");
+    let attached_record = JsonValue::parse(attached_lines[0]).expect("attached startup log is JSON");
+    assert_eq!(s(&attached_record, "message"), "server_started");
+    assert!(b(&attached_record, "fields.attached"));
+    assert_eq!(s(&attached_record, "fields.attach_reference"), "auto");
+    assert!(!b(&attached_record, "fields.attached_connected"));
+    assert!(!b(&attached_record, "fields.read_only"));
 
     // Empty stdin (EOF immediately) exits 0; --log-level warn suppresses info logs.
     let quiet = run_cli(&["--transport=stdio", "--headless", "--log-level=warn"]);
