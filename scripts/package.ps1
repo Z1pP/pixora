@@ -37,6 +37,8 @@ try {
     Copy-Item $native (Join-Path $bundle "pixora-desktop-native$ext")
     Copy-Item $mcp (Join-Path $bundle "pixora-mcp$ext")
     Copy-Item (Join-Path $root "README.md") $bundle
+    Copy-Item (Join-Path $root "LICENSE-MIT") $bundle
+    Copy-Item (Join-Path $root "LICENSE-APACHE") $bundle
     Copy-Item (Join-Path $root "Documentation\Implementation\P8_USER_GUIDE.md") $bundle
     Copy-Item (Join-Path $root "Documentation\Implementation\P9_RELEASE_GUIDE.md") $bundle
     Copy-Item (Join-Path $root "Documentation\Implementation\P9_CORE_REPORT.md") $bundle
