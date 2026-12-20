@@ -134,9 +134,10 @@ aside, .center { min-height: 0; min-width: 0; display: flex; flex-direction: col
 .panel-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; }
 .head-chip { margin-left: auto; font-family: var(--mono); font-size: .62rem; text-transform: none; letter-spacing: 0; color: var(--muted); padding: 1px 6px; border-radius: 999px; background: color-mix(in srgb, var(--bg) 55%, transparent); border: 1px solid var(--border-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 140px; }
 .panel-body { padding: 8px 10px 10px; overflow: auto; min-height: 0; }
-.tools-panel { flex: 0 0 auto; }
-.layers-panel { flex: 1 1 0; min-height: 128px; }
-.palette-panel { flex: 0 1 auto; max-height: 37%; min-height: 112px; }
+.tools-panel { flex: 0 1 auto; min-height: 0; }
+.tools-panel .panel-body { overflow-y: auto; }
+.layers-panel { flex: 1 1 0; min-height: 84px; }
+.palette-panel { flex: 0 0 auto; min-height: 0; max-height: none; }
 .ai-panel { flex: 0 1 auto; max-height: 46%; }
 .properties-panel { flex: 1 1 0; min-height: 150px; }
 
@@ -193,7 +194,7 @@ aside, .center { min-height: 0; min-width: 0; display: flex; flex-direction: col
 .hex-box .bg-hex { color: var(--muted); }
 .palette-toolbar { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
 .palette-toolbar .meta { color: var(--muted); font-size: .68rem; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(25px, 1fr)); gap: 5px; max-height: 108px; overflow: auto; padding: 3px 4px 4px 2px; }
+.swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(25px, 1fr)); gap: 5px; max-height: 88px; overflow: auto; padding: 3px 4px 4px 2px; }
 .swatch { width: 100%; aspect-ratio: 1; padding: 0; border-radius: 6px; border: 1px solid rgba(255, 255, 255, .16); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .22); min-width: 0; }
 .swatch:hover { transform: translateY(-1px); box-shadow: 0 0 0 2px var(--border); }
 .swatch.active { box-shadow: 0 0 0 2px var(--bg2), 0 0 0 4px var(--accent); }
@@ -400,6 +401,24 @@ aside, .center { min-height: 0; min-width: 0; display: flex; flex-direction: col
   .workspace { grid-template-columns: minmax(0, 1fr); }
   aside.left { display: none; }
   .shortcut-grid { grid-template-columns: 1fr; }
+}
+@media (max-height: 840px) {
+  .workspace { padding: 8px; gap: 8px; }
+  .panel-head { min-height: 30px; padding: 5px 8px 5px 10px; }
+  .panel-body { padding: 6px 8px 8px; }
+  .tool-grid { gap: 3px; }
+  .tool-btn { height: 33px; }
+  .opt-grid { gap: 4px 6px; }
+  .opt > span { font-size: .6rem; }
+  .opt input[type="number"], .opt input[type="text"], .opt select { height: 24px; min-height: 24px; padding: 1px 5px; }
+  .layers-panel { min-height: 70px; }
+  .palette-panel .swatches { max-height: 68px; }
+  .color-row { margin-bottom: 5px; }
+  .timeline-panel { height: 210px; }
+  .timeline-body { gap: 5px; }
+  .start { padding: 18px; }
+  .hero-logo { width: 48px; height: 48px; border-radius: 14px; }
+  .hero-logo .ico { width: 28px; height: 28px; }
 }
 html.reduce-motion * { transition: none !important; animation: none !important; }
 </style>
@@ -957,24 +976,45 @@ function renderToolbar() {
       ${icon(ico)}${short ? `<kbd>${esc(short)}</kbd>` : ""}</button>`;
   }).join("");
 }
+const TOOL_OPTION_KEYS = {
+  pencil: ["size", "opacity", "ink", "brush_shape"],
+  eraser: ["size", "opacity", "brush_shape"],
+  paint_bucket: ["opacity", "ink", "tolerance", "contiguous", "sample_merged"],
+  line: ["size", "opacity", "ink", "brush_shape"],
+  rectangle: ["size", "opacity", "ink", "brush_shape"],
+  filled_rectangle: ["size", "opacity", "ink", "brush_shape"],
+  ellipse: ["size", "opacity", "ink", "brush_shape"],
+  filled_ellipse: ["size", "opacity", "ink", "brush_shape"],
+  selection: ["selection_operation"],
+  move: ["move_mode"],
+  eyedropper: [],
+  zoom: []
+};
 function renderToolOptions() {
   const doc = activeDoc();
-  if (!doc) { $("toolOptions").innerHTML = `<div class="muted" style="font-size:.68rem">${esc(t("tooloptions.none", "Open a document to edit tool options."))}</div>`; return; }
+  if (!doc) { $("toolOptions").innerHTML = `<div class="muted" style="font-size:.68rem;line-height:1.5">${esc(t("tooloptions.none", "Open a document to edit tool options."))}</div>`; return; }
   const o = doc.view.tool_options;
-  const selectOpts = (key, values, fallback) => `<select data-change="tool-opt" data-key="${key}">${values.map(v => `<option value="${v}" ${o[key] === v ? "selected" : ""}>${v}</option>`).join("")}</select>`;
+  const current = doc.view.current_tool || "pencil";
+  const keys = TOOL_OPTION_KEYS[current] || [];
+  if (!keys.length) {
+    $("toolOptions").innerHTML = `<div class="muted" style="font-size:.68rem;line-height:1.5">${esc(t("tooloptions.none_for_tool", "This tool has no extra options."))}</div>`;
+    return;
+  }
+  const selectOpts = (key, values) => `<select data-change="tool-opt" data-key="${key}">${values.map(v => `<option value="${v}" ${o[key] === v ? "selected" : ""}>${v}</option>`).join("")}</select>`;
   const numOpt = (key, min, max) => `<input type="number" min="${min}" max="${max}" value="${o[key]}" data-change="tool-opt" data-key="${key}">`;
-  $("toolOptions").innerHTML = `
-    <div class="opt-grid">
-      <label class="opt"><span>${esc(t("option.size", "Size"))}</span>${numOpt("size", 1, 64)}</label>
-      <label class="opt"><span>${esc(t("option.opacity", "Opacity"))}</span>${numOpt("opacity", 0, 255)}</label>
-      <label class="opt"><span>${esc(t("option.ink", "Ink"))}</span>${selectOpts("ink", ["normal", "copy"])}</label>
-      <label class="opt"><span>${esc(t("option.selection_op", "Selection operation"))}</span>${selectOpts("selection_operation", ["replace", "add", "subtract", "intersect"])}</label>
-      <label class="opt"><span>${esc(t("option.move_mode", "Move mode"))}</span>${selectOpts("move_mode", ["auto", "pixels", "cel"])}</label>
-      <label class="opt"><span>${esc(t("option.brush_shape", "Brush shape"))}</span>${selectOpts("brush_shape", ["square", "circle", "pixel"])}</label>
-      <label class="opt"><span>${esc(t("option.tolerance", "Tolerance"))}</span>${numOpt("tolerance", 0, 255)}</label>
-      <label class="opt opt-check"><input type="checkbox" ${o.contiguous ? "checked" : ""} data-change="tool-opt" data-key="contiguous"> ${esc(t("option.contiguous", "Contiguous"))}</label>
-      <label class="opt opt-check wide"><input type="checkbox" ${o.sample_merged ? "checked" : ""} data-change="tool-opt" data-key="sample_merged"> ${esc(t("option.sample_merged", "Sample merged"))}</label>
-    </div>`;
+  const fields = {
+    size: () => `<label class="opt"><span>${esc(t("option.size", "Size"))}</span>${numOpt("size", 1, 64)}</label>`,
+    opacity: () => `<label class="opt"><span>${esc(t("option.opacity", "Opacity"))}</span>${numOpt("opacity", 0, 255)}</label>`,
+    ink: () => `<label class="opt"><span>${esc(t("option.ink", "Ink"))}</span>${selectOpts("ink", ["normal", "copy"])}</label>`,
+    brush_shape: () => `<label class="opt"><span>${esc(t("option.brush_shape", "Brush shape"))}</span>${selectOpts("brush_shape", ["square", "circle", "pixel"])}</label>`,
+    tolerance: () => `<label class="opt"><span>${esc(t("option.tolerance", "Tolerance"))}</span>${numOpt("tolerance", 0, 255)}</label>`,
+    contiguous: () => `<label class="opt opt-check"><input type="checkbox" ${o.contiguous ? "checked" : ""} data-change="tool-opt" data-key="contiguous"> ${esc(t("option.contiguous", "Contiguous"))}</label>`,
+    sample_merged: () => `<label class="opt opt-check wide"><input type="checkbox" ${o.sample_merged ? "checked" : ""} data-change="tool-opt" data-key="sample_merged"> ${esc(t("option.sample_merged", "Sample merged"))}</label>`,
+    selection_operation: () => `<label class="opt wide"><span>${esc(t("option.selection_op", "Selection operation"))}</span>${selectOpts("selection_operation", ["replace", "add", "subtract", "intersect"])}</label>`,
+    move_mode: () => `<label class="opt wide"><span>${esc(t("option.move_mode", "Move mode"))}</span>${selectOpts("move_mode", ["auto", "pixels", "cel"])}</label>`
+  };
+  const html = keys.map(key => (fields[key] ? fields[key]() : "")).join("");
+  $("toolOptions").innerHTML = `<div class="opt-grid">${html}</div>`;
 }
 function renderLayers() {
   const doc = activeDoc();

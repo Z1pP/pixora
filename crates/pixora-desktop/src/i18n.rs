@@ -223,6 +223,10 @@ const RU: &[(&str, &str)] = &[
         "tooloptions.none",
         "Откройте документ, чтобы настроить параметры инструмента.",
     ),
+    (
+        "tooloptions.none_for_tool",
+        "У этого инструмента нет дополнительных параметров.",
+    ),
     ("option.tolerance", "Допуск"),
     ("option.contiguous", "Смежные"),
     ("option.sample_merged", "Образец со всех слоёв"),
@@ -483,6 +487,7 @@ const EN: &[(&str, &str)] = &[
     ("dialog.shortcuts_title", "Keyboard shortcuts"),
     ("panel.options", "Options"),
     ("tooloptions.none", "Open a document to edit tool options."),
+    ("tooloptions.none_for_tool", "This tool has no extra options."),
     ("option.tolerance", "Tolerance"),
     ("option.contiguous", "Contiguous"),
     ("option.sample_merged", "Sample merged"),
