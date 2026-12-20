@@ -384,6 +384,13 @@ cargo test -p pixora-desktop --all-targets --locked
 - **App-mode окно (`pixora-desktop --app-window`):** `crates/pixora-desktop/src/app_window.rs` — поиск Chromium (Edge → Chrome → Chromium; `PIXORA_DESKTOP_BROWSER`, `PIXORA_DESKTOP_APP_PROFILE_DIR`) и запуск `--app=<loopback-url>` с выделенным профилем; fallback с предупреждением, если браузер не найден; без флага поведение 1.0 не меняется. Archtest разрешает `process::Command` только в `app_window.rs`; тесты `p10_app_window.rs` (3) + unit (3).
 - **Проверки и поставка:** `scripts/check.ps1` — **All checks passed**; `cargo test --workspace --all-targets --locked` — **442 passed, 0 failed, 9 ignored** (63 сьюта); archtests **12/12**; `cargo doc` без ошибок; CI дополнен установкой Linux WebKitGTK/GTK-пакетов; `scripts/package.ps1`/`package.sh` собирают `pixora-desktop`, `pixora-desktop-native`, `pixora-mcp`, кладут в бандл три бинаря + `P10_PLAN.md`/`IADR-0011`/`IADR-0012` и проверяют `--version` всех трёх; `SHA256SUMS.txt` сверен.
 
+### Обновление интерфейса (post-1.0 UX refresh)
+
+- **Оригинальный дизайн без внешних ассетов:** обновлены тёмная и светлая темы, типографика, панели и модальные окна; все иконки — собственные встроенные SVG-символы, без CDN/шрифтов/картинок извне.
+- **Удобная работа с холстом:** панель инструментов с иконками, подсказками и бейджами горячих клавиш; плавающая панель масштаба (`−`, `%`, `+`, «Вписать», `100%`, переключатели сетки и onion skin); локальные `Ctrl + / − / 0`, `?` — окно со всеми горячими клавишами.
+- **Панели:** Layers с иконками видимости/блокировки, Palette с крупными свотчами FG/BG и hex-кодами, Timeline с компактным транспортом, чипами кадров/тегов и таблицей cel’ов, Properties с секциями, AI Activity с понятным пустым состоянием, стартовый экран с быстрыми действиями и подсказками.
+- **I18n:** новые строки добавлены в RU/EN (`panel.options`, `zoom.fit`, `view.grid`, `view.onion`, `dialog.shortcuts_title`, `start.*` и др.).
+
 ## Остаточные ограничения (Pixora 1.0 + P10)
 
 - **P10:** нативное окно использует системный WebView (WebView2 Runtime на Windows — входит в Windows 10/11 с Edge; WKWebView на macOS; WebKitGTK на Linux), а не собственный GPU-UI (вариант C `IADR-0011` не реализовывался); Linux/macOS-рантайм нативного окна локально не проверялся (Windows-прогон + CI-сборка); `pixora-desktop-native.exe` — console-subsystem (при запуске из Проводника может появиться окно консоли; скрытие консоли/иконка/единый экземпляр — последующая полировка); сборка `pixora-adapter-native` требует crates.io (или кэша/вендоринга) и GTK/WebKitGTK-пакетов на Linux; `--app-window` требует установленный Chromium. См. [`IADR-0012`](Documentation/Implementation/adr/IADR-0012-p10-native-window-adapter.md) §3.
