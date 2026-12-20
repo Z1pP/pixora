@@ -241,8 +241,7 @@ aside, .center { min-height: 0; min-width: 0; display: flex; flex-direction: col
   border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; outline: none;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .02), var(--shadow); display: block; flex: 1 1 0;
 }
-#canvasImg { image-rendering: pixelated; user-select: none; display: block; cursor: crosshair; box-shadow: 0 8px 26px rgba(0, 0, 0, .35); border-radius: 2px; }
-#previewBox { position: absolute; border: 2px dashed var(--accent2); pointer-events: none; display: none; border-radius: 2px; }
+#canvasImg { image-rendering: pixelated; user-select: none; display: block; cursor: crosshair; box-shadow: 0 8px 26px rgba(0, 0, 0, .35); border-radius: 2px; background: transparent; }
 .canvas-toolbar {
   position: absolute; top: 10px; right: 10px; z-index: 5; display: flex; align-items: center; gap: 3px; padding: 4px 5px;
   background: color-mix(in srgb, var(--bg2) 88%, transparent); backdrop-filter: blur(10px); border: 1px solid var(--border);
@@ -538,8 +537,7 @@ html.reduce-motion * { transition: none !important; animation: none !important; 
       <div id="aiBanner" class="banner hidden" role="status"></div>
       <div id="startScreen" class="start hidden"></div>
       <div id="canvasWrap" class="canvas-wrap" tabindex="0" aria-label="Canvas view">
-        <img id="canvasImg" alt="Document canvas" draggable="false">
-        <div id="previewBox"></div>
+        <canvas id="canvasImg" width="1" height="1" aria-label="Document canvas"></canvas>
         <div class="canvas-toolbar" role="toolbar" aria-label="Zoom and view">
           <button class="icon-btn" data-action="zoom-out" title="Zoom out (Ctrl+-)" aria-label="Zoom out"><svg class="ico" aria-hidden="true"><use href="#i-zoom-out"></use></svg></button>
           <span class="zoom-pill" id="zoomLabel">100%</span>
@@ -591,8 +589,13 @@ const S = { snap: null, strings: {}, localToasts: [], modal: null };
 let V = { docId: null, zoom: 4, panX: 32, panY: 32, w: 640, h: 480, cursor: null, dpr: 1 };
 let lastCanvas = null;
 let gestureActive = false;
+let gestureStarting = false;
+let pendingStartMove = null;
+let pendingMove = null;
+let gestureLoop = null;
+let gestureStartPromise = null;
+let canvasRequestSeq = 0;
 let panDrag = null;
-let pointerMoveAt = 0;
 let canvasTimer = null;
 let canvasScheduledAt = 0;
 let statusCursor = "";
@@ -631,6 +634,28 @@ async function api(name, params = {}) {
   if (!res.ok) throw (json && json.error) || { code: "HTTP_" + res.status, message: "HTTP error " + res.status };
   if (!json.ok) throw json.error || { code: "INTERNAL_ERROR", message: "Unknown error" };
   return json.data;
+}
+async function apiFrame(name, params = {}) {
+  const res = await fetch("/api/" + name, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Pixora-Token": token },
+    body: JSON.stringify(params || {})
+  });
+  const contentType = res.headers.get("content-type") || "";
+  if (!res.ok || !contentType.startsWith("application/octet-stream")) {
+    let json = null;
+    try { json = await res.json(); } catch (_) {}
+    if (json && json.ok === false && json.error) throw json.error;
+    throw { code: "HTTP_" + res.status, message: "Invalid frame response" };
+  }
+  const buffer = await res.arrayBuffer();
+  if (buffer.byteLength < 4) throw { code: "INTERNAL_ERROR", message: "Empty frame response" };
+  const metaLen = new DataView(buffer).getUint32(0);
+  if (4 + metaLen > buffer.byteLength) throw { code: "INTERNAL_ERROR", message: "Truncated frame metadata" };
+  const meta = JSON.parse(new TextDecoder("utf-8").decode(new Uint8Array(buffer, 4, metaLen)));
+  const pixelBytes = meta.width * meta.height * 4;
+  if (4 + metaLen + pixelBytes > buffer.byteLength) throw { code: "INTERNAL_ERROR", message: "Truncated frame pixels" };
+  return { meta, pixels: new Uint8ClampedArray(buffer, 4 + metaLen, pixelBytes) };
 }
 function localToast(message, tone = "error") {
   const id = Date.now() + Math.random();
@@ -735,7 +760,13 @@ function scheduleCanvas(delay = 16) {
 }
 async function refreshCanvas() {
   const doc = activeDoc();
-  if (!doc) { $("canvasImg").removeAttribute("src"); return; }
+  const canvasEl = $("canvasImg");
+  if (!doc) {
+    canvasRequestSeq += 1;
+    canvasEl.width = 1; canvasEl.height = 1;
+    canvasEl.style.width = "1px"; canvasEl.style.height = "1px";
+    return;
+  }
   canvasDims();
   const params = {
     document_id: doc.document_id,
@@ -747,13 +778,18 @@ async function refreshCanvas() {
     current_tool: doc.view.current_tool
   };
   if (V.cursor) { params.cursor_x = V.cursor.x; params.cursor_y = V.cursor.y; }
-  const res = await api("canvas", params);
+  const seq = ++canvasRequestSeq;
+  const frame = await apiFrame("canvas_raw", params);
+  if (seq !== canvasRequestSeq) return;
+  const res = frame.meta;
   lastCanvas = res;
   V.zoom = res.zoom; V.panX = res.pan_x; V.panY = res.pan_y;
-  const img = $("canvasImg");
-  img.src = "data:image/png;base64," + res.frame_png_base64;
-  img.style.width = Math.round(res.width / (V.dpr || 1)) + "px";
-  img.style.height = Math.round(res.height / (V.dpr || 1)) + "px";
+  if (canvasEl.width !== res.width) canvasEl.width = res.width;
+  if (canvasEl.height !== res.height) canvasEl.height = res.height;
+  const context2d = canvasEl.getContext("2d", { alpha: false });
+  if (context2d) context2d.putImageData(new ImageData(frame.pixels, res.width, res.height), 0, 0);
+  canvasEl.style.width = Math.round(res.width / (V.dpr || 1)) + "px";
+  canvasEl.style.height = Math.round(res.height / (V.dpr || 1)) + "px";
   renderBanner();
   renderStatus();
 }
@@ -811,6 +847,39 @@ function zoomReset() {
   renderStatus();
 }
 
+function queueGestureMove(docId, p, mods) {
+  pendingMove = { docId, p, mods };
+  if (!gestureLoop) {
+    gestureLoop = runGestureLoop().finally(() => { gestureLoop = null; });
+  }
+}
+async function runGestureLoop() {
+  while (pendingMove && gestureActive) {
+    const move = pendingMove;
+    pendingMove = null;
+    try {
+      await api("pointer/move", { document_id: move.docId, screen_x: move.p.x, screen_y: move.p.y, modifiers: move.mods });
+    } catch (e) {
+      showError(e);
+      gestureActive = false;
+      pendingMove = null;
+      break;
+    }
+    if (!gestureActive) break;
+    if (canvasTimer) { clearTimeout(canvasTimer); canvasTimer = null; }
+    try { await refreshCanvas(); } catch (e) { showError(e); }
+  }
+}
+async function stopGestureInput() {
+  gestureActive = false;
+  gestureStarting = false;
+  pendingMove = null;
+  pendingStartMove = null;
+  if (canvasTimer) { clearTimeout(canvasTimer); canvasTimer = null; }
+  const loop = gestureLoop;
+  if (loop) { try { await loop; } catch (_) {} }
+}
+
 $("canvasWrap").addEventListener("mousedown", async ev => {
   const doc = activeDoc();
   if (!doc) return;
@@ -825,13 +894,33 @@ $("canvasWrap").addEventListener("mousedown", async ev => {
   if (ev.button !== 0) return;
   const c = canvasCoord(ev);
   V.cursor = c;
-  try {
-    await api("pointer/down", { document_id: doc.document_id, screen_x: p.x, screen_y: p.y, modifiers: modifiers(ev) });
+  const docId = doc.document_id;
+  gestureStarting = true;
+  pendingStartMove = null;
+  const startPromise = (async () => {
+    await api("pointer/down", { document_id: docId, screen_x: p.x, screen_y: p.y, modifiers: modifiers(ev) });
+    gestureStarting = false;
     gestureActive = true;
-    scheduleCanvas(0);
-  } catch (e) { showError(e); }
+    if (pendingStartMove) {
+      const move = pendingStartMove;
+      pendingStartMove = null;
+      queueGestureMove(docId, move.p, move.mods);
+    } else {
+      scheduleCanvas(0);
+    }
+  })();
+  gestureStartPromise = startPromise;
+  try {
+    await startPromise;
+  } catch (e) {
+    gestureStarting = false;
+    pendingStartMove = null;
+    showError(e);
+  } finally {
+    if (gestureStartPromise === startPromise) gestureStartPromise = null;
+  }
 });
-window.addEventListener("mousemove", async ev => {
+window.addEventListener("mousemove", ev => {
   const doc = activeDoc();
   if (!doc) return;
   const wrap = $("canvasWrap");
@@ -851,24 +940,25 @@ window.addEventListener("mousemove", async ev => {
   V.cursor = c;
   statusCursor = c.x + ", " + c.y;
   renderStatus();
-  if (gestureActive) {
-    const now = Date.now();
-    if (now - pointerMoveAt < 30) return;
-    pointerMoveAt = now;
-    const p = screenPoint(ev);
-    try {
-      await api("pointer/move", { document_id: doc.document_id, screen_x: p.x, screen_y: p.y, modifiers: modifiers(ev) });
-      scheduleCanvas(0);
-    } catch (e) { showError(e); gestureActive = false; }
-  } else {
-    scheduleCanvas(120);
+  if (gestureStarting) {
+    pendingStartMove = { p: screenPoint(ev), mods: modifiers(ev) };
+    return;
   }
+  if (gestureActive) {
+    queueGestureMove(doc.document_id, screenPoint(ev), modifiers(ev));
+    return;
+  }
+  scheduleCanvas(120);
 });
 window.addEventListener("mouseup", async ev => {
   const doc = activeDoc();
   if (panDrag) { panDrag = null; return; }
-  if (!gestureActive || !doc) return;
-  gestureActive = false;
+  if ((!gestureActive && !gestureStarting) || !doc) return;
+  if (gestureStartPromise) {
+    try { await gestureStartPromise; } catch (_) {}
+  }
+  if (!gestureActive) return;
+  await stopGestureInput();
   const wrap = $("canvasWrap");
   const rect = wrap.getBoundingClientRect();
   const sx = (ev.clientX - rect.left) * (V.w / Math.max(1, rect.width));
@@ -921,6 +1011,12 @@ window.addEventListener("keydown", async ev => {
   else if (key.length === 1) key = key.toUpperCase();
   combo += key;
   ev.preventDefault();
+  if (ev.key === "Escape" && (gestureActive || gestureStarting)) {
+    if (gestureStartPromise) {
+      try { await gestureStartPromise; } catch (_) {}
+    }
+    await stopGestureInput();
+  }
   try {
     const res = await api("key", { key: combo });
     if (res && res.handled) await refreshState(true);

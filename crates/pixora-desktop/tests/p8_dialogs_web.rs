@@ -268,6 +268,59 @@ fn web_shell_security_headers_spa_and_error_statuses() {
 }
 
 #[test]
+fn raw_canvas_endpoint_serves_metadata_prefixed_rgba() {
+    let mut t = test_ui();
+    let doc = create_doc(&mut t.ui, 8, 8, "rgba");
+    t.ui.web_command(
+        "view/update",
+        &obj(vec![
+            ("document_id", doc.clone().into()),
+            (
+                "patch",
+                obj(vec![
+                    ("zoom", JsonValue::Float(1.0)),
+                    ("pan_x", JsonValue::Float(0.0)),
+                    ("pan_y", JsonValue::Float(0.0)),
+                    ("viewport_width", 64.into()),
+                    ("viewport_height", 64.into()),
+                ]),
+            ),
+        ]),
+    )
+    .expect("view/update");
+    let desktop = Mutex::new(t.ui);
+    let cfg = WebConfig::new(TOKEN);
+    let expected_doc = doc.clone();
+    let body = obj(vec![
+        ("document_id", doc.into()),
+        ("zoom", JsonValue::Float(1.0)),
+        ("pan_x", JsonValue::Float(0.0)),
+        ("pan_y", JsonValue::Float(0.0)),
+        ("viewport_width", 64.into()),
+        ("viewport_height", 64.into()),
+    ])
+    .to_json_string();
+    let response = handle_web_request(&desktop, &cfg, &authorized("POST", "/api/canvas_raw", &body));
+    assert_eq!(response.status, 200);
+    assert_eq!(response.header("Content-Type"), Some("application/octet-stream"));
+    let content_length = response.body.len().to_string();
+    assert_eq!(response.header("Content-Length"), Some(content_length.as_str()));
+    let raw = &response.body;
+    assert!(raw.len() > 4);
+    let meta_len = u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+    assert_eq!(raw.len(), 4 + meta_len + 64 * 64 * 4);
+    let meta =
+        JsonValue::parse(std::str::from_utf8(&raw[4..4 + meta_len]).expect("meta utf8")).expect("meta json");
+    assert_eq!(s(&meta, "document_id"), expected_doc);
+    assert_eq!(n(&meta, "width"), 64);
+    assert_eq!(n(&meta, "height"), 64);
+    assert!(meta.get("frame_png_base64").is_none());
+    let pixels = &raw[4 + meta_len..];
+    assert_eq!(&pixels[..4], &[196, 196, 200, 255]);
+    assert_eq!(pixels.len(), 64 * 64 * 4);
+}
+
+#[test]
 fn web_server_loopback_tcp_and_cli_smoke() {
     // Non-loopback and malformed binds are rejected.
     assert!(WebServer::bind_loopback(

@@ -2534,7 +2534,7 @@ impl DesktopApp {
     /// * newly visible or evicted tiles are fetched incrementally;
     /// * after an event invalidates the cached scene, one tile is probed to
     ///   detect a render-token change and only then is the visible set refetched.
-    pub fn render_canvas_frame(
+    fn render_canvas_surface(
         &mut self,
         doc_id: &str,
         params: &JsonValue,
@@ -2736,7 +2736,9 @@ impl DesktopApp {
                 None
             },
             selection_bounds,
-            tool_preview_bounds: tool_bounds,
+            // Bounds remain in response metadata; interactive gestures render
+            // their live pixels directly, so no orange outline box is baked in.
+            tool_preview_bounds: None,
             cursor: if tab.has_active_gesture() || view.cursor_canvas.is_some() {
                 view.cursor_canvas.map(|(x, y)| (x, y, view.tool_options.size))
             } else {
@@ -2758,7 +2760,6 @@ impl DesktopApp {
             &tile_refs,
             &overlays,
         );
-        let png = encode_viewport_png(view.viewport_width, view.viewport_height, &rgba);
         self.state.counters.canvas_renders += 1;
         let result = json_obj(vec![
             ("document_id", doc_id.to_string().into()),
@@ -2805,9 +2806,43 @@ impl DesktopApp {
                     .unwrap_or(JsonValue::Null),
             ),
             ("view", view.to_json()),
-            ("frame_png_base64", pixora_app::base64_encode(&png).into()),
         ]);
         Ok((view.viewport_width, view.viewport_height, rgba, result))
+    }
+
+    /// Renders the active (or selected) document canvas to RGBA/PNG bytes.
+    pub fn render_canvas_frame(
+        &mut self,
+        doc_id: &str,
+        params: &JsonValue,
+    ) -> Result<(u32, u32, Vec<u8>, JsonValue), UiError> {
+        let (width, height, rgba, mut result) = self.render_canvas_surface(doc_id, params)?;
+        let png = encode_viewport_png(width, height, &rgba);
+        result.insert("frame_png_base64", pixora_app::base64_encode(&png));
+        Ok((width, height, rgba, result))
+    }
+
+    /// Renders the active canvas as a compact metadata-prefixed raw RGBA frame
+    /// for the interactive web shell (no PNG/base64 overhead on live previews).
+    pub fn render_canvas_raw(&mut self, params: &JsonValue) -> Result<Vec<u8>, UiError> {
+        let doc_id = param_str(params, "document_id")
+            .map(str::to_string)
+            .or_else(|| self.state.active_document_id.clone())
+            .ok_or_else(|| self.fail(UiError::new("NO_ACTIVE_DOCUMENT", "No active document")))?;
+        let (_, _, rgba, result) = self.render_canvas_surface(&doc_id, params)?;
+        let meta = result.to_json_string();
+        let meta_bytes = meta.as_bytes();
+        let Ok(meta_len) = u32::try_from(meta_bytes.len()) else {
+            return Err(self.fail(UiError::new(
+                "INTERNAL_ERROR",
+                "Canvas metadata exceeds the frame header limit",
+            )));
+        };
+        let mut out = Vec::with_capacity(4 + meta_bytes.len() + rgba.len());
+        out.extend_from_slice(&meta_len.to_be_bytes());
+        out.extend_from_slice(meta_bytes);
+        out.extend_from_slice(&rgba);
+        Ok(out)
     }
 
     /// Renders the active document canvas (web shell endpoint).

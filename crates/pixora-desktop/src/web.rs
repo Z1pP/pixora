@@ -341,6 +341,16 @@ pub fn handle_web_request(
         Err(poisoned) => poisoned.into_inner(),
     };
     let language = app.state().language().to_string();
+    if endpoint == "canvas_raw" {
+        return match app.render_canvas_raw(&params) {
+            Ok(body) => base_response(200, "OK", "application/octet-stream", body, Vec::new()),
+            Err(error) => json_status(
+                200,
+                "OK",
+                JsonValue::object([("ok", false.into()), ("error", error.to_json(&language))]),
+            ),
+        };
+    }
     match app.web_command(endpoint, &params) {
         Ok(data) => json_status(
             200,
