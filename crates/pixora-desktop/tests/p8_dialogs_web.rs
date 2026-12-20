@@ -89,6 +89,9 @@ fn web_shell_security_headers_spa_and_error_statuses() {
         "X-Pixora-Token",
         "devicePixelRatio",
         "leaseInfo",
+        "pixoraRequestClose",
+        "pixora:close",
+        "beforeunload",
     ] {
         assert!(html.contains(needle), "SPA missing {needle}");
     }

@@ -22,7 +22,13 @@ try {
     }
     $desktopVersion = (& $desktop --version) -replace "^pixora-desktop\s+", ""
     $mcpVersion = (& $mcp --version) -replace "^pixora-mcp\s+", ""
-    $nativeVersion = (& $native --version) -replace "^pixora-desktop-native\s+", ""
+    # The release native binary is a Windows GUI-subsystem app; capture its
+    # stdout through cmd redirection because PowerShell does not capture GUI
+    # process stdout with `& $exe`.
+    $nativeRaw = (& cmd /c "`"$native`" --version" | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { throw "Native version check failed (exit $LASTEXITCODE)" }
+    $nativeVersion = $nativeRaw -replace "^pixora-desktop-native\s+", ""
+    if ([string]::IsNullOrWhiteSpace($nativeVersion)) { throw "Native binary returned no version" }
     if ($desktopVersion -ne $mcpVersion -or $desktopVersion -ne $nativeVersion) {
         throw "Version mismatch between binaries: desktop=$desktopVersion mcp=$mcpVersion native=$nativeVersion"
     }
@@ -49,7 +55,11 @@ try {
 
     # Smoke-check the packaged binaries.
     $dv = (& (Join-Path $bundle "pixora-desktop$ext") --version)
-    $nv = (& (Join-Path $bundle "pixora-desktop-native$ext") --version)
+    $nativeBundle = Join-Path $bundle "pixora-desktop-native$ext"
+    $nvRaw = (& cmd /c "`"$nativeBundle`" --version" | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) { throw "Packaged native binary smoke check failed" }
+    $nv = $nvRaw
+    if ($nv -ne "pixora-desktop-native $desktopVersion") { throw "Packaged native version mismatch: $nv" }
     $mv = (& (Join-Path $bundle "pixora-mcp$ext") --version)
     if ($LASTEXITCODE -ne 0) { throw "Packaged binary smoke check failed" }
     Write-Host "Packaged desktop: $dv"

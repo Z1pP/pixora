@@ -1469,6 +1469,38 @@ function renderModal() {
 function confirmDialog(title, message, onConfirm) {
   openModal("confirm", title, `<p>${esc(message)}</p>`, async () => { closeModal(); await onConfirm(); }, t("action.confirm", "Confirm"));
 }
+function postNativeIpc(message) {
+  if (window.ipc && typeof window.ipc.postMessage === "function") window.ipc.postMessage(message);
+}
+window.pixoraRequestClose = function () {
+  const modifiedTabs = ((S.snap && S.snap.tabs) || []).filter(tab => tab.modified);
+  if (!modifiedTabs.length) {
+    postNativeIpc("pixora:close");
+    return "close";
+  }
+  if (S.modal && S.modal.kind === "close_app") return "prompt";
+  const names = modifiedTabs.map(tab => tab.title || "Untitled").join(", ");
+  openModal(
+    "close_app",
+    t("panel.confirm", "Confirmation"),
+    `<p>${esc(t("dialog.confirm_close_app", "There are unsaved changes. Close the app without saving?"))}</p><p class="muted">${esc(names)}</p>`,
+    async () => {
+      closeModal();
+      postNativeIpc("pixora:close");
+    },
+    t("action.close_without_saving", "Close without saving")
+  );
+  return "prompt";
+};
+window.addEventListener("beforeunload", ev => {
+  // Native shells handle their own confirmation via `pixoraRequestClose`.
+  if (window.ipc) return;
+  const tabs = (S.snap && S.snap.tabs) || [];
+  if (tabs.some(tab => tab.modified)) {
+    ev.preventDefault();
+    ev.returnValue = "";
+  }
+});
 function toastPromise(promise) { return promise.catch(e => { showError(e); return null; }); }
 
 // Dialog openers

@@ -37,6 +37,7 @@ const RU: &[(&str, &str)] = &[
     ("action.apply", "Применить"),
     ("action.restore", "Восстановить"),
     ("action.discard", "Удалить запись"),
+    ("action.close_without_saving", "Закрыть без сохранения"),
     ("action.takeover", "Забрать управление"),
     ("action.stop_task", "Остановить задачу"),
     ("action.undo_ai", "Отменить запись AI"),
@@ -205,6 +206,10 @@ const RU: &[(&str, &str)] = &[
         "Закрыть документ и отбросить несохранённые изменения?",
     ),
     (
+        "dialog.confirm_close_app",
+        "Есть несохранённые изменения. Закрыть приложение без сохранения?",
+    ),
+    (
         "dialog.confirm_overwrite",
         "Файл уже существует. Перезаписать его?",
     ),
@@ -304,6 +309,7 @@ const EN: &[(&str, &str)] = &[
     ("action.apply", "Apply"),
     ("action.restore", "Restore"),
     ("action.discard", "Discard entry"),
+    ("action.close_without_saving", "Close without saving"),
     ("action.takeover", "Take over"),
     ("action.stop_task", "Stop task"),
     ("action.undo_ai", "Undo AI entry"),
@@ -470,6 +476,10 @@ const EN: &[(&str, &str)] = &[
     (
         "dialog.confirm_close_discard",
         "Close the document and discard unsaved changes?",
+    ),
+    (
+        "dialog.confirm_close_app",
+        "There are unsaved changes. Close the app without saving?",
     ),
     (
         "dialog.confirm_overwrite",

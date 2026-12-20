@@ -105,6 +105,14 @@ fn settings_apply_validation_localization_and_themes() {
         assert!(strings.get("tool.pencil").is_some());
         assert!(strings.get("panel.ai").is_some());
         assert!(strings.get("panel.settings").is_some());
+        assert!(strings
+            .get("dialog.confirm_close_app")
+            .and_then(JsonValue::as_str)
+            .is_some_and(|text| !text.is_empty()));
+        assert!(strings
+            .get("action.close_without_saving")
+            .and_then(JsonValue::as_str)
+            .is_some_and(|text| !text.is_empty()));
     }
 }
 

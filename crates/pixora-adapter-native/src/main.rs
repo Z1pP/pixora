@@ -15,11 +15,18 @@
 //! This crate also keeps `#![forbid(unsafe_code)]` and only calls the safe
 //! WebView/windowing APIs.
 //!
-//! Closing the window stops the loopback server thread and removes the
-//! attached-RPC discovery file cleanly.
+//! Closing the window asks the page to confirm unsaved documents before
+//! stopping the loopback server thread and removing the attached-RPC
+//! discovery file cleanly. Release Windows builds use the GUI subsystem so
+//! launching from Explorer does not open a console window.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions), not(test)),
+    windows_subsystem = "windows"
+)]
 
+use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -31,7 +38,7 @@ use pixora_app::Policy;
 use pixora_desktop::{DesktopApp, WebServer};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoop};
+use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder};
 use tao::platform::run_return::EventLoopExtRunReturn;
 use tao::window::WindowBuilder;
 use wry::WebViewBuilder;
@@ -41,6 +48,33 @@ const WINDOW_WIDTH: f64 = 1440.0;
 const WINDOW_HEIGHT: f64 = 900.0;
 const WINDOW_MIN_WIDTH: f64 = 800.0;
 const WINDOW_MIN_HEIGHT: f64 = 600.0;
+const IPC_CLOSE_MESSAGE: &str = "pixora:close";
+const CLOSE_REQUEST_SCRIPT: &str = r#"(function () {
+  if (typeof window.pixoraRequestClose === "function") {
+    try { window.pixoraRequestClose(); return "handled"; } catch (_) {}
+  }
+  return "fallback";
+})()"#;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NativeEvent {
+    Close,
+}
+
+fn write_stdout(text: &str) {
+    let mut out = std::io::stdout();
+    let _ = out.write_all(text.as_bytes());
+}
+
+fn write_stdout_line(text: &str) {
+    let mut out = std::io::stdout();
+    let _ = writeln!(out, "{text}");
+}
+
+fn write_stderr_line(text: &str) {
+    let mut err = std::io::stderr();
+    let _ = writeln!(err, "{text}");
+}
 
 const USAGE: &str = "\
 pixora-desktop-native - Pixora Desktop in a native OS window (WebView2 / WKWebView / WebKitGTK)
@@ -104,11 +138,11 @@ fn parse_args(args: &[String]) -> Result<Option<Cli>, String> {
         };
         match flag {
             "--help" | "-h" => {
-                print!("{USAGE}");
+                write_stdout(USAGE);
                 return Ok(None);
             }
             "--version" | "-V" => {
-                println!("pixora-desktop-native {}", env!("CARGO_PKG_VERSION"));
+                write_stdout_line(&format!("pixora-desktop-native {}", env!("CARGO_PKG_VERSION")));
                 return Ok(None);
             }
             "--workspace" => {
@@ -245,14 +279,14 @@ fn run() -> Result<(), String> {
         WebServer::bind_loopback_with_attached(&cli.bind, cli.port, desktop, cli.token, cli.attach_rpc, None)
             .map_err(|error| format!("Cannot bind UI server: {error}"))?;
     let url = server.url();
-    println!("Pixora Desktop UI: {url}");
+    write_stdout_line(&format!("Pixora Desktop UI: {url}"));
     if let Some(attached) = server.attached_info() {
-        println!(
+        write_stdout_line(&format!(
             "Pixora Desktop MCP attach: pixora-mcp --attach {}",
             attached.instance_id
-        );
+        ));
     }
-    println!("Pixora Desktop native window: {WINDOW_TITLE}");
+    write_stdout_line(&format!("Pixora Desktop native window: {WINDOW_TITLE}"));
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_server = Arc::clone(&stop);
@@ -261,7 +295,7 @@ fn run() -> Result<(), String> {
         .spawn(move || server.serve_until(stop_server))
         .map_err(|error| format!("Cannot start UI server thread: {error}"))?;
 
-    let mut event_loop = EventLoop::new();
+    let mut event_loop: EventLoop<NativeEvent> = EventLoopBuilder::with_user_event().build();
     let window = match WindowBuilder::new()
         .with_title(WINDOW_TITLE)
         .with_inner_size(LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT))
@@ -276,12 +310,18 @@ fn run() -> Result<(), String> {
         }
     };
     let origin = origin_prefix(&url);
+    let ipc_proxy = event_loop.create_proxy();
     let builder = WebViewBuilder::new()
         .with_url(&url)
         .with_navigation_handler(move |target| is_allowed_navigation(&target, &origin))
         .with_new_window_req_handler(|_url, _features| wry::NewWindowResponse::Deny)
         .with_general_autofill_enabled(false)
-        .with_hotkeys_zoom(false);
+        .with_hotkeys_zoom(false)
+        .with_ipc_handler(move |request| {
+            if request.body().as_str() == IPC_CLOSE_MESSAGE {
+                let _ = ipc_proxy.send_event(NativeEvent::Close);
+            }
+        });
     let webview = match build_webview(builder, &window) {
         Ok(webview) => webview,
         Err(error) => {
@@ -291,24 +331,43 @@ fn run() -> Result<(), String> {
         }
     };
 
+    let close_proxy = event_loop.create_proxy();
     let _exit_code = event_loop.run_return(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         // Keep the webview alive for the whole event loop lifetime.
         let _keep_webview = &webview;
-        if let Event::WindowEvent {
-            event: WindowEvent::CloseRequested,
-            ..
-        } = event
-        {
-            *control_flow = ControlFlow::Exit;
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                // Let the page show its unsaved-changes confirmation; it replies
+                // through `window.ipc.postMessage("pixora:close")` when closing
+                // is safe (or immediately if nothing is unsaved).
+                let fallback_proxy = close_proxy.clone();
+                if webview
+                    .evaluate_script_with_callback(CLOSE_REQUEST_SCRIPT, move |result| {
+                        if !result.contains("handled") {
+                            let _ = fallback_proxy.send_event(NativeEvent::Close);
+                        }
+                    })
+                    .is_err()
+                {
+                    let _ = close_proxy.send_event(NativeEvent::Close);
+                }
+            }
+            Event::UserEvent(NativeEvent::Close) => {
+                *control_flow = ControlFlow::Exit;
+            }
+            _ => {}
         }
     });
     drop(window);
     stop.store(true, Ordering::SeqCst);
     match server_thread.join() {
         Ok(Ok(())) => {}
-        Ok(Err(error)) => eprintln!("pixora-desktop-native: UI server error: {error}"),
-        Err(_) => eprintln!("pixora-desktop-native: UI server thread panicked"),
+        Ok(Err(error)) => write_stderr_line(&format!("pixora-desktop-native: UI server error: {error}")),
+        Err(_) => write_stderr_line("pixora-desktop-native: UI server thread panicked"),
     }
     Ok(())
 }
@@ -317,7 +376,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("pixora-desktop-native: {error}");
+            write_stderr_line(&format!("pixora-desktop-native: {error}"));
             ExitCode::from(2)
         }
     }
@@ -354,6 +413,13 @@ mod tests {
         assert!(!is_allowed_navigation("https://example.com/", &origin));
         assert!(!is_allowed_navigation("http://127.0.0.2:59814/", &origin));
         assert!(!is_allowed_navigation("file:///C:/Windows/win.ini", &origin));
+    }
+
+    #[test]
+    fn close_request_script_calls_page_hook_and_has_fallback() {
+        assert!(CLOSE_REQUEST_SCRIPT.contains("window.pixoraRequestClose"));
+        assert!(CLOSE_REQUEST_SCRIPT.contains("fallback"));
+        assert_eq!(IPC_CLOSE_MESSAGE, "pixora:close");
     }
 
     #[test]
