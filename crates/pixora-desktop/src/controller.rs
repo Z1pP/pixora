@@ -1048,6 +1048,16 @@ impl DesktopApp {
         } else {
             let _ = self.load_document(&doc_id);
         }
+        let opened_root = param_str(params, "root_id").map(str::to_string).or_else(|| {
+            self.state
+                .settings
+                .workspace_roots
+                .first()
+                .map(|root| root.root_id.clone())
+        });
+        if let Some(tab) = self.state.find_tab_mut(&doc_id) {
+            tab.source_root_id = opened_root;
+        }
         let _ = self.poll();
         Ok(doc_id)
     }
@@ -1059,6 +1069,33 @@ impl DesktopApp {
         path: Option<&str>,
         overwrite: bool,
     ) -> Result<JsonValue, UiError> {
+        self.save_document_in_root(doc_id, path, overwrite, None)
+    }
+
+    /// Saves a document into an explicit workspace root (or the remembered
+    /// root of the document). Used by the Save As file browser.
+    pub fn save_document_in_root(
+        &mut self,
+        doc_id: &str,
+        path: Option<&str>,
+        overwrite: bool,
+        root_id: Option<&str>,
+    ) -> Result<JsonValue, UiError> {
+        let remembered_root = self
+            .state
+            .find_tab(doc_id)
+            .and_then(|tab| tab.source_root_id.clone());
+        let effective_root = root_id
+            .filter(|root| !root.is_empty())
+            .map(str::to_string)
+            .or(remembered_root)
+            .or_else(|| {
+                self.state
+                    .settings
+                    .workspace_roots
+                    .first()
+                    .map(|root| root.root_id.clone())
+            });
         let mut params = json_obj(vec![("document_id", doc_id.to_string().into())]);
         if let Some(path) = path.filter(|p| !p.is_empty()) {
             params.insert("path", JsonValue::from(path.to_string()));
@@ -1066,7 +1103,13 @@ impl DesktopApp {
         if overwrite {
             params.insert("overwrite", JsonValue::from(true));
         }
+        if let Some(root_id) = effective_root.as_deref() {
+            params.insert("root_id", JsonValue::from(root_id.to_string()));
+        }
         let data = self.api("save_document", params).map_err(|e| self.fail(e))?;
+        if let Some(tab) = self.state.find_tab_mut(doc_id) {
+            tab.source_root_id = effective_root;
+        }
         let _ = self.refresh_info(doc_id);
         let _ = self.poll();
         Ok(data)
@@ -3268,10 +3311,11 @@ impl DesktopApp {
                 if let Some(reason) = self.edit_blocked_reason(Some(&doc_id)) {
                     return Err(self.fail(UiError::new(reason, "Editing is blocked")));
                 }
-                self.save_document(
+                self.save_document_in_root(
                     &doc_id,
                     param_str(args, "path"),
                     param_bool(args, "overwrite").unwrap_or(false),
+                    param_str(args, "root_id"),
                 )
             }
             "file.save_as" => self.open_dialog("save_as", JsonValue::empty_object()),
@@ -3470,6 +3514,13 @@ impl DesktopApp {
             (
                 "context_id",
                 tab.context_id
+                    .clone()
+                    .map(JsonValue::String)
+                    .unwrap_or(JsonValue::Null),
+            ),
+            (
+                "source_root_id",
+                tab.source_root_id
                     .clone()
                     .map(JsonValue::String)
                     .unwrap_or(JsonValue::Null),
@@ -3682,10 +3733,11 @@ impl DesktopApp {
             }
             "document/save" => {
                 let doc_id = self.require_doc_from_params(params)?;
-                self.save_document(
+                self.save_document_in_root(
                     &doc_id,
                     param_str(params, "path"),
                     param_bool(params, "overwrite").unwrap_or(false),
+                    param_str(params, "root_id"),
                 )
             }
             "document/close" => {

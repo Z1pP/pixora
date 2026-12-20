@@ -30,6 +30,9 @@ use crate::state::UiError;
 /// Embedded single-page UI application.
 pub const INDEX_HTML: &str = include_str!("app.html");
 
+/// Embedded Pixora favicon (SVG, no external requests).
+pub const FAVICON_SVG: &str = include_str!("../assets/icon.svg");
+
 /// Default maximum API request body (1 MiB).
 pub const DEFAULT_UI_MAX_BODY_BYTES: usize = 1024 * 1024;
 /// Default maximum HTTP header block (16 KiB).
@@ -270,6 +273,19 @@ pub fn handle_web_request(
                         "OK",
                         "text/html; charset=utf-8",
                         INDEX_HTML.as_bytes().to_vec(),
+                        Vec::new(),
+                    )
+                }
+            }
+            "/favicon.svg" => {
+                if request.method == "HEAD" {
+                    base_response(200, "OK", "image/svg+xml", Vec::new(), Vec::new())
+                } else {
+                    base_response(
+                        200,
+                        "OK",
+                        "image/svg+xml",
+                        FAVICON_SVG.as_bytes().to_vec(),
                         Vec::new(),
                     )
                 }

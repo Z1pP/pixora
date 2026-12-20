@@ -49,6 +49,8 @@ const WINDOW_HEIGHT: f64 = 900.0;
 const WINDOW_MIN_WIDTH: f64 = 800.0;
 const WINDOW_MIN_HEIGHT: f64 = 600.0;
 const IPC_CLOSE_MESSAGE: &str = "pixora:close";
+const WINDOW_ICON_RGBA: &[u8] = include_bytes!("../assets/icon_128.rgba");
+const WINDOW_ICON_SIDE: u32 = 128;
 const CLOSE_REQUEST_SCRIPT: &str = r#"(function () {
   if (typeof window.pixoraRequestClose === "function") {
     try { window.pixoraRequestClose(); return "handled"; } catch (_) {}
@@ -69,6 +71,10 @@ fn write_stdout(text: &str) {
 fn write_stdout_line(text: &str) {
     let mut out = std::io::stdout();
     let _ = writeln!(out, "{text}");
+}
+
+fn load_window_icon() -> Option<tao::window::Icon> {
+    tao::window::Icon::from_rgba(WINDOW_ICON_RGBA.to_vec(), WINDOW_ICON_SIDE, WINDOW_ICON_SIDE).ok()
 }
 
 fn write_stderr_line(text: &str) {
@@ -296,12 +302,18 @@ fn run() -> Result<(), String> {
         .map_err(|error| format!("Cannot start UI server thread: {error}"))?;
 
     let mut event_loop: EventLoop<NativeEvent> = EventLoopBuilder::with_user_event().build();
-    let window = match WindowBuilder::new()
+    let window_icon = load_window_icon();
+    let window_builder = WindowBuilder::new()
         .with_title(WINDOW_TITLE)
         .with_inner_size(LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT))
         .with_min_inner_size(LogicalSize::new(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT))
-        .build(&event_loop)
-    {
+        .with_window_icon(window_icon.clone());
+    #[cfg(target_os = "windows")]
+    let window_builder = {
+        use tao::platform::windows::WindowBuilderExtWindows;
+        window_builder.with_taskbar_icon(window_icon)
+    };
+    let window = match window_builder.build(&event_loop) {
         Ok(window) => window,
         Err(error) => {
             stop.store(true, Ordering::SeqCst);
@@ -413,6 +425,15 @@ mod tests {
         assert!(!is_allowed_navigation("https://example.com/", &origin));
         assert!(!is_allowed_navigation("http://127.0.0.2:59814/", &origin));
         assert!(!is_allowed_navigation("file:///C:/Windows/win.ini", &origin));
+    }
+
+    #[test]
+    fn bundled_window_icon_has_expected_rgba_dimensions() {
+        assert_eq!(
+            WINDOW_ICON_RGBA.len(),
+            (WINDOW_ICON_SIDE * WINDOW_ICON_SIDE * 4) as usize
+        );
+        assert!(WINDOW_ICON_RGBA.as_chunks::<4>().0.iter().any(|px| px[3] > 0));
     }
 
     #[test]

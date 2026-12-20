@@ -490,6 +490,71 @@ fn workspace_save_open_export_and_close_flow() {
 }
 
 #[test]
+fn save_as_targets_specific_root_and_ctrl_s_remembers_it() {
+    let mut t = test_ui();
+    let ws_a = pixora_testkit::TempWorkspace::new("p8-save-root-a");
+    let ws_b = pixora_testkit::TempWorkspace::new("p8-save-root-b");
+    let root_a =
+        t.ui.add_workspace_root(&ws_a.root().to_string_lossy(), Some("Root A"), true)
+            .expect("root a");
+    let root_b =
+        t.ui.add_workspace_root(&ws_b.root().to_string_lossy(), Some("Root B"), true)
+            .expect("root b");
+    let root_a_id = s(&root_a, "root_id").to_string();
+    let root_b_id = s(&root_b, "root_id").to_string();
+    let doc = create_doc(&mut t.ui, 8, 8, "rgba");
+    t.ui.api(
+        "draw_pixel",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("x", 1.into()),
+            ("y", 1.into()),
+            ("color", obj(vec![("hex", "#FF0000FF".into())])),
+        ]),
+    )
+    .expect("draw pixel");
+    t.ui.poll().expect("poll");
+
+    // Save As into the second root, not the primary/first one.
+    let saved =
+        t.ui.save_document_in_root(&doc, Some("art/hero.pixora"), false, Some(&root_b_id))
+            .expect("save as root b");
+    assert_eq!(s(&saved, "path"), "art/hero.pixora");
+    assert!(ws_b.exists("art/hero.pixora"));
+    assert!(!ws_a.exists("art/hero.pixora"));
+    assert_eq!(
+        at(&t.ui.snapshot(), "document.source_root_id").and_then(JsonValue::as_str),
+        Some(root_b_id.as_str())
+    );
+
+    // A later plain Save (Ctrl+S, no explicit root/path) reuses that root.
+    t.ui.api(
+        "draw_pixel",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("x", 2.into()),
+            ("y", 2.into()),
+            ("color", obj(vec![("hex", "#00FF00FF".into())])),
+        ]),
+    )
+    .expect("draw pixel 2");
+    t.ui.poll().expect("poll 2");
+    let resaved = t.ui.save_document(&doc, None, false).expect("resave");
+    assert_eq!(s(&resaved, "path"), "art/hero.pixora");
+    assert!(ws_b.exists("art/hero.pixora"));
+    assert!(!ws_a.exists("art/hero.pixora"));
+
+    // Switching back to the first root remembers that root as well.
+    t.ui.save_document_in_root(&doc, Some("copy.pixora"), false, Some(&root_a_id))
+        .expect("save root a");
+    assert!(ws_a.exists("copy.pixora"));
+    assert_eq!(
+        at(&t.ui.snapshot(), "document.source_root_id").and_then(JsonValue::as_str),
+        Some(root_a_id.as_str())
+    );
+}
+
+#[test]
 fn dialogs_settings_roots_and_recovery_are_wired() {
     let mut t = test_ui();
     t.ui.open_dialog("export", obj(vec![("format", "png".into())]))

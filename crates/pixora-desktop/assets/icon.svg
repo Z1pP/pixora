@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="Pixora">
+  <defs>
+    <linearGradient id="pixora-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4d8dff"/>
+      <stop offset="0.55" stop-color="#7c5cff"/>
+      <stop offset="1" stop-color="#ff9d4d"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="23" height="23" rx="6.5" fill="url(#pixora-bg)"/>
+  <g fill="none" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 3.7l7.1 5.4-2.8 8.7H7.7L4.9 9.1 12 3.7z"/>
+    <path d="M5.4 9.1h13.2M12 3.7l-3.1 14M12 3.7l3.1 14"/>
+  </g>
+</svg>

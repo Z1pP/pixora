@@ -528,6 +528,7 @@ impl PixoraApp {
     ) -> CoreResult<JsonValue> {
         require_object(params)?;
         self.housekeeping();
+        self.repair_contexts();
         if operation == "create_document" {
             self.require_scope(&options.principal, scope::DOCUMENTS_CREATE)?;
             return ops_document::create_document(self, params, options);
@@ -1846,6 +1847,57 @@ impl PixoraApp {
     // ------------------------------------------------------------------
     // Housekeeping: TTL expiration of transactions, contexts, artifacts
     // ------------------------------------------------------------------
+
+    /// Re-points editing contexts whose active frame/layer no longer exists
+    /// (for example after deleting the active frame or layer) to a valid one.
+    pub(crate) fn repair_contexts(&mut self) {
+        let mut fixes: Vec<(
+            pixora_core::util::ContextId,
+            Option<pixora_core::util::FrameId>,
+            Option<LayerId>,
+        )> = Vec::new();
+        for (cid, ctx) in &self.contexts {
+            let Some(entry) = self.documents.get(&ctx.document_id) else {
+                continue;
+            };
+            let snapshot = entry.engine.snapshot();
+            let doc = snapshot.document();
+            let frame_ok = ctx
+                .active_frame_id
+                .as_ref()
+                .is_some_and(|id| doc.sprite.frame_index(id).is_some());
+            let layer_ok = ctx
+                .active_layer_id
+                .as_ref()
+                .is_some_and(|id| doc.sprite.layer(id).is_some());
+            if frame_ok && layer_ok {
+                continue;
+            }
+            let frame = if frame_ok {
+                None
+            } else {
+                doc.sprite.frames.first().map(|frame| frame.id.clone())
+            };
+            let layer = if layer_ok {
+                None
+            } else {
+                topmost_drawable_layer(doc)
+            };
+            if frame.is_some() || layer.is_some() {
+                fixes.push((cid.clone(), frame, layer));
+            }
+        }
+        for (cid, frame, layer) in fixes {
+            if let Some(ctx) = self.contexts.get_mut(&cid) {
+                if frame.is_some() {
+                    ctx.active_frame_id = frame;
+                }
+                if layer.is_some() {
+                    ctx.active_layer_id = layer;
+                }
+            }
+        }
+    }
 
     pub(crate) fn housekeeping(&mut self) {
         let now = self.now_ms();

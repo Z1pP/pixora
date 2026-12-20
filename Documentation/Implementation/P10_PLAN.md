@@ -31,7 +31,7 @@
 - **Окно:** `tao` event loop + `WindowBuilder` («Pixora Desktop», 1440×900, минимум 800×600) + `wry::WebViewBuilder` (Windows WebView2; macOS WKWebView; Linux WebKitGTK через `build_gtk(window.default_vbox())`). Навигация ограничена origin loopback-сервера и `about:blank`, новые окна запрещены, autofill и hotkeys zoom отключены.
 - **CLI:** `--workspace`, `--bind` (только `127.0.0.1`/`[::1]`), `--port`, `--token` (≥16), `--no-mcp-attach`, `--recovery-dir`, `--version`, `--help`; ошибки → exit 2. В stdout: URL, строка attach, `Pixora Desktop native window: Pixora Desktop`.
 - **Жизненный цикл:** сервер в фоновом потоке `pixora-web-shell`; закрытие окна запрашивает у страницы подтверждение при несохранённых документах (`window.pixoraRequestClose`; подтверждение приходит через IPC `pixora:close`) → `ControlFlow::Exit` → `run_return()` завершается → `stop = true`, `join` потока, штатный `Drop` `WebServer`/`AttachedHost` (discovery-файл удаляется), exit 0. Ошибки создания окна/WebView также останавливают и join’ят сервер.
-- **Тесты:** 4 unit-теста в `main.rs` (`origin_prefix`, `is_allowed_navigation`, парсинг CLI, close-скрипт/IPC-константа). Archtest `native_crate_isolates_external_window_deps_and_stays_safe` (нормальные зависимости ровно `pixora-app`, `pixora-desktop`, `tao`, `wry`; запрет `pixora_core`/`pixora_mcp`/`pixora_testkit`; наличие `#![forbid(unsafe_code)]`).
+- **Тесты:** 5 unit-тестов в `main.rs` (`origin_prefix`, `is_allowed_navigation`, парсинг CLI, close-скрипт/IPC-константа, встроенная RGBA-иконка). Archtest `native_crate_isolates_external_window_deps_and_stays_safe` (нормальные зависимости ровно `pixora-app`, `pixora-desktop`, `tao`, `wry`; запрет `pixora_core`/`pixora_mcp`/`pixora_testkit`; наличие `#![forbid(unsafe_code)]`).
 - **CI:** `.github/workflows/ci.yml` — для Linux добавлен шаг установки `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libsoup-3.0-dev`, `libjavascriptcoregtk-4.1-dev`, `pkg-config` (сборка `pixora-adapter-native`).
 - **Поставка:** `scripts/package.ps1`/`package.sh` собирают три бинаря (`pixora-desktop`, `pixora-adapter-native`, `pixora-mcp`), копируют `pixora-desktop-native(.exe)` и `P10_PLAN.md`, `IADR-0011`, `IADR-0012` в бандл, сверяют версии и `--version` всех трёх бинарей.
 
@@ -39,7 +39,7 @@
 
 - Нативное окно использует системный WebView (WebView2 Runtime на Windows — входит в Windows 10/11 с Edge; WKWebView на macOS; WebKitGTK на Linux), а не собственный GPU-UI (вариант C `IADR-0011` не реализовывался).
 - Linux/macOS-рантайм нативного окна локально не проверялся (Windows-прогон + CI-сборка); возможны особенности WebKitGTK/GTK в конкретных дистрибутивах.
-- `pixora-desktop-native.exe` в release на Windows — GUI-subsystem бинарь (без консольного окна при запуске из Проводника; для `--version`/`--help` из терминала нужен redirect stdout, как в `scripts/package.ps1`); собственная иконка и единый экземпляр — последующая полировка.
+- `pixora-desktop-native.exe` в release на Windows — GUI-subsystem бинарь (без консольного окна при запуске из Проводника; для `--version`/`--help` из терминала нужен redirect stdout, как в `scripts/package.ps1`); иконка приложения добавлена (окно, панель задач, favicon SPA и встроенный Windows-ресурс exe); единый экземпляр — последующая полировка.
 - Сборка `pixora-adapter-native` требует crates.io (или кэша/вендоринга) и системных GTK/WebKitGTK-пакетов на Linux; `Cargo.lock` включает внешние зависимости. Остальные крейты (`pixora-core`, `pixora-app`, `pixora-mcp`, `pixora-desktop`) по-прежнему собираются без сети.
 - Остаточные ограничения 1.0 (`P9_CORE_REPORT.md` §5) не меняются: stored DEFLATE, unsigned-бандл без ОС-инсталлятора, отсутствие автоматизированного браузерного E2E, один снимок recovery-журнала, ограничения P6/P7.
 
@@ -50,7 +50,7 @@
 | Задача | Содержание | Результат |
 |---|---|---|
 | **P10-01** | App-mode окно `--app-window` | `app_window.rs`, CLI/env, archtest-исключение только для `app_window.rs`, `p10_app_window.rs` (3) + unit (3), документация, бандл |
-| **P10-02** | Нативное окно ОС (WebView2/WKWebView/WebKitGTK) | `crates/pixora-adapter-native` (`wry` + `tao`), `WebServer::serve_until`, archtest (12/12), CI Linux-пакеты, unit-тесты (4), ручная проверка Windows (окно «Pixora Desktop», `HTTP 200`, WebView2-процессы, закрытие окна с подтверждением несохранённых документов → чистый exit и удаление discovery-файла) |
+| **P10-02** | Нативное окно ОС (WebView2/WKWebView/WebKitGTK) | `crates/pixora-adapter-native` (`wry` + `tao`), `WebServer::serve_until`, archtest (12/12), CI Linux-пакеты, unit-тесты (5), иконка приложения, ручная проверка Windows (окно «Pixora Desktop», `HTTP 200`, WebView2-процессы, закрытие окна с подтверждением несохранённых документов → чистый exit и удаление discovery-файла) |
 | **P10-03** | Проверки и поставка | `scripts/check.ps1` — **All checks passed**; `cargo test --workspace --all-targets --locked` — **442 passed, 0 failed, 9 ignored** (63 сьюта); archtests **12/12**; `cargo doc` без ошибок; `scripts/package.ps1` — бандл `dist/pixora-0.1.0-windows-amd64/` с `pixora-desktop.exe`, `pixora-desktop-native.exe`, `pixora-mcp.exe`, документацией и `SHA256SUMS.txt` (хэши сверены), обновлён `dist/pixora-0.1.0-windows-amd64.zip` |
 
 ---

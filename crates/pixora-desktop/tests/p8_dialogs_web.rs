@@ -92,6 +92,8 @@ fn web_shell_security_headers_spa_and_error_statuses() {
         "pixoraRequestClose",
         "pixora:close",
         "beforeunload",
+        "rel=\"icon\"",
+        "/favicon.svg",
     ] {
         assert!(html.contains(needle), "SPA missing {needle}");
     }
@@ -123,6 +125,15 @@ fn web_shell_security_headers_spa_and_error_statuses() {
         .status,
         204
     );
+    let favicon = handle_web_request(
+        &desktop,
+        &cfg,
+        &request("GET", "/favicon.svg", &[("Host", "127.0.0.1")], ""),
+    );
+    assert_eq!(favicon.status, 200);
+    assert_eq!(favicon.header("Content-Type"), Some("image/svg+xml"));
+    assert!(favicon.body_text().contains("<svg"));
+    assert!(favicon.body_text().contains("Pixora"));
     assert_eq!(
         handle_web_request(
             &desktop,

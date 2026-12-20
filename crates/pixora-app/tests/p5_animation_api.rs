@@ -1427,6 +1427,131 @@ fn tags_and_animation_queries() {
 }
 
 #[test]
+fn deleting_active_frame_or_layer_repairs_editing_context() {
+    let mut t = test_app();
+    let (doc, layer_a, first_frame) = create_rgba(&mut t.app, 8, 8);
+    let context_id = s(
+        &assert_ok(&call(
+            &mut t.app,
+            "get_context",
+            obj(vec![("document_id", doc.clone().into())]),
+            &ui(),
+        ))
+        .clone(),
+        "context_id",
+    )
+    .to_string();
+    let second = assert_ok(&call(
+        &mut t.app,
+        "create_frame",
+        obj(vec![("document_id", doc.clone().into())]),
+        &ui(),
+    ))
+    .clone();
+    let second_frame = s(&second, "frame_id").to_string();
+    assert_ok(&call(
+        &mut t.app,
+        "update_context",
+        obj(vec![
+            ("context_id", context_id.clone().into()),
+            ("active_frame_id", second_frame.clone().into()),
+        ]),
+        &ui(),
+    ));
+    assert_ok(&call(
+        &mut t.app,
+        "delete_frame",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("frame_id", second_frame.clone().into()),
+            ("confirm", true.into()),
+        ]),
+        &ui(),
+    ));
+    let context = assert_ok(&call(
+        &mut t.app,
+        "get_context",
+        obj(vec![("document_id", doc.clone().into())]),
+        &ui(),
+    ))
+    .clone();
+    assert_eq!(s(&context, "context.active_frame_id"), first_frame);
+    assert_eq!(n(&context, "context.active_frame_index"), 0);
+
+    // Deleting the active layer re-points the context to a remaining layer.
+    let layer_b = {
+        let created = assert_ok(&call(
+            &mut t.app,
+            "create_layer",
+            obj(vec![("document_id", doc.clone().into()), ("name", "Top".into())]),
+            &ui(),
+        ))
+        .clone();
+        s(&created, "layer_id").to_string()
+    };
+    assert_ok(&call(
+        &mut t.app,
+        "update_context",
+        obj(vec![
+            ("context_id", context_id.into()),
+            ("active_layer_id", layer_b.clone().into()),
+        ]),
+        &ui(),
+    ));
+    assert_ok(&call(
+        &mut t.app,
+        "delete_layer",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("layer_id", layer_b.clone().into()),
+            ("confirm", true.into()),
+        ]),
+        &ui(),
+    ));
+    let context = assert_ok(&call(
+        &mut t.app,
+        "get_context",
+        obj(vec![("document_id", doc.clone().into())]),
+        &ui(),
+    ))
+    .clone();
+    assert_eq!(s(&context, "context.active_layer_id"), layer_a);
+
+    // The repaired context is immediately usable for a new tool stroke.
+    let session = assert_ok(&call(
+        &mut t.app,
+        "begin_tool_session",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("tool_id", "pencil".into()),
+            ("color", color("#FF0000")),
+            ("pointer", point(2, 2)),
+        ]),
+        &ui(),
+    ))
+    .clone();
+    let sid = s(&session, "session_id").to_string();
+    assert_ok(&call(
+        &mut t.app,
+        "tool_end",
+        obj(vec![("session_id", sid.into())]),
+        &ui(),
+    ));
+    let pixel = assert_ok(&call(
+        &mut t.app,
+        "get_pixel",
+        obj(vec![
+            ("document_id", doc.into()),
+            ("x", 2.into()),
+            ("y", 2.into()),
+        ]),
+        &ui(),
+    ))
+    .clone();
+    assert_eq!(s(&pixel, "pixel.color.hex"), "#FF0000");
+}
+
+#[test]
 fn playback_planner_session_api_and_view_state() {
     let mut t = test_app();
     let ui_p = ui();

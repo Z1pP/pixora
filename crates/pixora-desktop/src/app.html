@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pixora</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <style>
 :root {
   --bg: #0d1016; --bg2: #141923; --bg3: #1b2230; --bg4: #232c3e;
@@ -186,6 +187,12 @@ aside, .center { min-height: 0; min-width: 0; display: flex; flex-direction: col
 .layer-ico .ico { width: 15px; height: 15px; }
 .item .icon-btn { width: 23px; height: 23px; }
 .item .icon-btn .ico { width: 14px; height: 14px; }
+.path-box { font-family: var(--mono); font-size: .68rem; line-height: 1.45; color: var(--fg); background: var(--bg); border: 1px solid var(--border-soft); border-radius: 7px; padding: 6px 8px; word-break: break-all; }
+.save-file-list { max-height: 220px; overflow: auto; border: 1px solid var(--border-soft); border-radius: 8px; padding: 4px; background: color-mix(in srgb, var(--bg) 55%, transparent); }
+.save-entry { width: 100%; display: flex; align-items: center; gap: 6px; text-align: left; border: none; background: transparent; padding: 5px 6px; border-radius: 6px; }
+.save-entry:hover { background: var(--bg3); }
+.save-entry .entry-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.save-entry .tag { color: var(--muted); font-family: var(--mono); font-size: .62rem; padding: 1px 5px; border-radius: 999px; background: color-mix(in srgb, var(--bg) 50%, transparent); flex: none; }
 
 .color-row { display: flex; align-items: center; gap: 9px; margin-bottom: 8px; }
 .color-pair { display: inline-flex; align-items: center; gap: 5px; }
@@ -664,6 +671,17 @@ function localToast(message, tone = "error") {
   renderToasts();
 }
 function showError(e) { localToast(fmtError(e), "error"); }
+async function dismissServerToastsByCode(code) {
+  try {
+    const snap = await api("state", {});
+    const toasts = (snap && snap.toasts) || [];
+    for (const toast of toasts) {
+      if (toast.code === code) {
+        try { await api("toast/dismiss", { id: toast.id }); } catch (_) {}
+      }
+    }
+  } catch (_) {}
+}
 
 async function doAction(fn, redraw = true) {
   try { const r = await fn(); if (redraw) await refreshState(true); return r; }
@@ -1188,7 +1206,7 @@ function renderPalette() {
     <div class="palette-toolbar">
       <span class="meta">${pal ? `${esc(pal.name || pal.palette_id)} · ${pal.entry_count} · #${pal.frame_index}` : esc(t("palette.empty", "No palette in the document"))}</span>
       <button class="icon-btn" data-action="palette-add" title="${esc(t("action.add_color", "Add color"))}" aria-label="${esc(t("action.add_color", "Add color"))}">${icon("plus")}</button>
-      <button class="icon-btn danger" data-action="palette-remove" ${selected == null ? "disabled" : ""} title="${esc(t("action.delete", "Delete"))}" aria-label="${esc(t("action.delete", "Delete"))}">${icon("minus")}</button>
+      <button class="icon-btn danger" data-action="palette-remove" ${selected == null || entries.length <= 1 ? "disabled" : ""} title="${esc(t("action.delete", "Delete"))}" aria-label="${esc(t("action.delete", "Delete"))}">${icon("minus")}</button>
     </div>
     <div class="swatches">${entries.map(e => {
       const color = (e.color && e.color.hex) || "#00000000";
@@ -1552,24 +1570,182 @@ async function dialogOpen(subdir = "", rootId = null) {
     } catch (e) { showError(e); }
   });
 }
-function dialogSaveAs() {
-  const doc = activeDoc(); if (!doc) return;
-  openModal("save_as", t("panel.save_as", "Save as"), `
-    <label class="field"><span>${esc(t("option.path", "Relative path"))}</span><input name="path" type="text" value="${esc((doc.info.source_path || "hero.pixora"))}" required></label>
-    <label class="field"><span><input name="overwrite" type="checkbox"> ${esc(t("option.overwrite", "Overwrite"))}</span></label>`,
-    async d => {
-      try {
-        await api("document/save", { document_id: doc.document_id, path: d.path, overwrite: !!d.overwrite });
-        closeModal(); await refreshState(true);
-      } catch (e) {
-        if (e.code === "FILE_EXISTS") {
-          closeModal();
-          confirmDialog(t("panel.confirm", "Confirmation"), t("dialog.confirm_overwrite", "The file already exists. Overwrite it?"), async () => {
-            await doAction(() => api("document/save", { document_id: doc.document_id, path: d.path, overwrite: true }));
-          });
-        } else showError(e);
+function splitSaveSource(sourcePath) {
+  const parts = String(sourcePath || "").replace(/\\/g, "/").split("/").filter(Boolean);
+  const file = parts.length ? parts.pop() : "";
+  return { dir: parts.join("/"), file };
+}
+function defaultSaveFilename(doc) {
+  const fromSource = splitSaveSource(doc.info && doc.info.source_path).file;
+  if (fromSource) return fromSource;
+  const raw = (doc.info && doc.info.title) || "hero";
+  let name = String(raw).replace(/[<>:"/\\|?*\x00-\x1f]+/g, "_").trim() || "hero";
+  if (!/\.[A-Za-z0-9]+$/.test(name)) name += ".pixora";
+  return name;
+}
+function normalizedSaveFilename(value) {
+  let name = String(value || "").trim();
+  if (!name) return "";
+  if (!/\.[A-Za-z0-9]+$/.test(name)) name += ".pixora";
+  return name;
+}
+function displayFsPath(value) {
+  let text = String(value || "");
+  if (text.startsWith("\\\\?\\")) text = text.slice(4);
+  return text;
+}
+function joinDisplayPath(rootPath, subdir, filename) {
+  const cleanRoot = displayFsPath(rootPath);
+  const sep = cleanRoot.includes("\\") ? "\\" : "/";
+  const base = cleanRoot.replace(/[\\/]+$/, "");
+  const tail = [String(subdir || "").replace(/\\/g, "/"), String(filename || "")]
+    .filter(Boolean).join("/").split("/").filter(Boolean).join(sep);
+  return tail ? base + sep + tail : base;
+}
+function parentSaveSubdir(subdir) {
+  const parts = String(subdir || "").split("/").filter(Boolean);
+  parts.pop();
+  return parts.join("/");
+}
+async function dialogSaveAs(subdir = null, rootId = null, filename = null) {
+  const doc = activeDoc();
+  if (!doc) return;
+  const roots = (S.snap && S.snap.settings && S.snap.settings.workspace_roots) || [];
+  const desiredRoot = rootId || doc.source_root_id || null;
+  const selectedRoot = roots.find(r => r.root_id === desiredRoot && r.writable !== false)
+    || roots.find(r => r.writable !== false)
+    || roots[0]
+    || null;
+  const src = splitSaveSource(doc.info && doc.info.source_path);
+  let currentSubdir = subdir !== null ? subdir : (rootId ? "" : src.dir);
+  const currentFilename = filename !== null ? filename : (src.file || defaultSaveFilename(doc));
+  let files = { entries: [], root_id: selectedRoot ? selectedRoot.root_id : null, subdir: currentSubdir };
+  if (selectedRoot && selectedRoot.writable !== false) {
+    try {
+      files = await api("roots/files", { root_id: selectedRoot.root_id, subdir: currentSubdir });
+    } catch (e) {
+      if (currentSubdir) {
+        try {
+          files = await api("roots/files", { root_id: selectedRoot.root_id, subdir: "" });
+        } catch (e2) { showError(e2); }
+      } else {
+        showError(e);
       }
-    }, t("action.save", "Save"));
+    }
+  }
+  currentSubdir = files.subdir || "";
+  const folderDisplay = selectedRoot
+    ? joinDisplayPath(selectedRoot.path, currentSubdir, "")
+    : t("start.no_roots", "No workspace root configured. Add a path in Settings.");
+  const targetDisplay = selectedRoot
+    ? joinDisplayPath(selectedRoot.path, currentSubdir, normalizedSaveFilename(currentFilename) || currentFilename)
+    : "";
+  const rootButtons = roots.map(r => `<button type="button" data-save-root="${esc(r.root_id)}"
+      class="${selectedRoot && r.root_id === selectedRoot.root_id ? "active" : ""}" ${r.writable === false ? "disabled" : ""}>
+      ${esc(r.display_name)}${r.writable === false ? " · " + esc(t("root.readonly", "Read-only")) : ""}</button>`).join("");
+  const entriesHtml = files.entries.length
+    ? files.entries.map(en => {
+        const isDir = !!en.is_dir;
+        return `<button type="button" class="save-entry" data-save-entry="${esc(en.path)}" data-save-dir="${isDir ? 1 : 0}">
+          <span class="layer-ico">${icon(isDir ? "open" : "doc")}</span>
+          <span class="entry-name">${esc(en.name)}${isDir ? "/" : ""}</span>
+          ${isDir ? "" : `<span class="tag">${en.size} B</span>`}
+        </button>`;
+      }).join("")
+    : `<div class="muted" style="padding:8px">${esc(selectedRoot ? t("files.empty", "Empty") : t("start.no_roots", "No workspace root configured. Add a path in Settings."))}</div>`;
+  const body = `
+    <div class="field"><span>${esc(t("save.choose_root", "Save location"))}</span>
+      <div class="row">${rootButtons || `<span class="muted">${esc(t("start.no_roots", "No workspace root configured. Add a path in Settings."))}</span>`}</div>
+    </div>
+    <div class="field"><span>${esc(t("option.root_path", "Workspace root path"))}</span>
+      <div class="row"><input type="text" id="saveNewRootPath" placeholder="C:\\path\\to\\folder"><button type="button" id="saveAddRoot">${esc(t("save.add_root", "Add folder"))}</button></div>
+    </div>
+    <div class="field"><span>${esc(t("option.save_folder", "Current folder"))}</span>
+      <div class="path-box" id="saveFolderPath">${esc(folderDisplay)}</div>
+      <div class="row" style="margin-top:4px">
+        <button type="button" id="saveGoUp" ${currentSubdir ? "" : "disabled"}>.. ${esc(t("files.parent", "Parent folder"))}</button>
+        <span class="muted">${esc(t("panel.files", "Workspace files"))}</span>
+      </div>
+      <div class="list save-file-list">${entriesHtml}</div>
+    </div>
+    <label class="field"><span>${esc(t("option.filename", "File name"))}</span><input name="filename" type="text" value="${esc(currentFilename)}" required></label>
+    <div class="field"><span>${esc(t("option.save_target", "Target path"))}</span><div class="path-box" id="saveTargetPath">${esc(targetDisplay)}</div></div>
+    <label class="field"><span><input name="overwrite" type="checkbox"> ${esc(t("option.overwrite", "Overwrite"))}</span></label>`;
+  openModal("save_as", t("panel.save_as", "Save as"), body, async d => {
+    if (!selectedRoot || selectedRoot.writable === false) {
+      localToast(t("start.no_roots", "No workspace root configured. Add a path in Settings."), "error");
+      return;
+    }
+    let filename = String(d.filename || "").trim();
+    if (!filename || /[<>:"/\\|?*\x00-\x1f]/.test(filename)) {
+      localToast(t("dialog.invalid_filename", "Enter a file name without path separators or invalid characters."), "error");
+      return;
+    }
+    filename = normalizedSaveFilename(filename);
+    const rel = currentSubdir ? currentSubdir + "/" + filename : filename;
+    try {
+      await api("document/save", { document_id: doc.document_id, path: rel, root_id: selectedRoot.root_id, overwrite: !!d.overwrite });
+      closeModal(); await refreshState(true);
+    } catch (e) {
+      if (e.code === "FILE_EXISTS") {
+        await dismissServerToastsByCode("FILE_EXISTS");
+        closeModal();
+        confirmDialog(t("panel.confirm", "Confirmation"), t("dialog.confirm_overwrite", "The file already exists. Overwrite it?"), async () => {
+          await doAction(() => api("document/save", { document_id: doc.document_id, path: rel, root_id: selectedRoot.root_id, overwrite: true }));
+        });
+      } else showError(e);
+    }
+  }, t("action.save", "Save"), true);
+  const root = $("modalRoot");
+  const filenameInput = root.querySelector('input[name="filename"]');
+  const targetEl = root.querySelector("#saveTargetPath");
+  const updateTarget = () => {
+    if (!targetEl) return;
+    if (!selectedRoot) { targetEl.textContent = ""; return; }
+    const name = filenameInput ? filenameInput.value.trim() : "";
+    targetEl.textContent = joinDisplayPath(selectedRoot.path, currentSubdir, normalizedSaveFilename(name) || name);
+  };
+  if (filenameInput) {
+    filenameInput.addEventListener("input", updateTarget);
+    filenameInput.focus();
+    filenameInput.select();
+  }
+  root.querySelectorAll("[data-save-root]").forEach(btn => btn.onclick = async () => {
+    if (btn.disabled) return;
+    const keepName = filenameInput ? filenameInput.value : "";
+    closeModal();
+    await dialogSaveAs("", btn.dataset.saveRoot, keepName);
+  });
+  root.querySelectorAll("[data-save-entry]").forEach(btn => btn.onclick = async () => {
+    if (btn.dataset.saveDir === "1") {
+      const keepName = filenameInput ? filenameInput.value : "";
+      closeModal();
+      await dialogSaveAs(btn.dataset.saveEntry, files.root_id, keepName);
+    } else if (filenameInput) {
+      filenameInput.value = String(btn.dataset.saveEntry || "").split("/").pop() || btn.dataset.saveEntry;
+      updateTarget();
+      filenameInput.focus();
+    }
+  });
+  const goUp = root.querySelector("#saveGoUp");
+  if (goUp) goUp.onclick = async () => {
+    const keepName = filenameInput ? filenameInput.value : "";
+    closeModal();
+    await dialogSaveAs(parentSaveSubdir(currentSubdir), files.root_id, keepName);
+  };
+  const addRoot = root.querySelector("#saveAddRoot");
+  if (addRoot) addRoot.onclick = async () => {
+    const pathEl = root.querySelector("#saveNewRootPath");
+    const path = pathEl ? pathEl.value.trim() : "";
+    if (!path) return;
+    const keepName = filenameInput ? filenameInput.value : "";
+    try {
+      const created = await api("roots/add", { path, writable: true });
+      closeModal();
+      await refreshState(false);
+      await dialogSaveAs("", created && created.root_id ? created.root_id : null, keepName);
+    } catch (e) { showError(e); }
+  };
 }
 function exportDialog() {
   const doc = activeDoc(); if (!doc) return;
@@ -1612,6 +1788,7 @@ function exportDialog() {
       await refreshState(false);
     } catch (e) {
       if (e.code === "FILE_EXISTS") {
+        await dismissServerToastsByCode("FILE_EXISTS");
         closeModal();
         confirmDialog(t("panel.confirm", "Confirmation"), t("dialog.confirm_export_overwrite", "The target file already exists. Overwrite it?"), async () => {
           params.overwrite = true;
@@ -1652,7 +1829,7 @@ function settingsDialog() {
     <div class="row"><label>${esc(t("option.root_path", "Workspace root path"))} <input type="text" id="settingsRootPath" placeholder="C:\\path"></label>
       <label><input type="checkbox" id="settingsRootWritable" checked> ${esc(t("option.writable", "Writable"))}</label>
       <button type="button" id="btnSettingsAddRoot">${esc(t("action.add", "Add"))}</button></div>
-    <div class="list">${roots.map(r => `<div class="item"><span class="name">${esc(r.display_name)} · ${esc(r.path)}</span>
+    <div class="list">${roots.map(r => `<div class="item"><span class="name">${esc(r.display_name)} · ${esc(displayFsPath(r.path))}</span>
       <span class="tag">${r.writable ? esc(t("root.primary", "Writable")) : esc(t("root.readonly", "Read-only"))}</span>
       <button type="button" class="icon-btn" data-remove-root="${esc(r.root_id)}">×</button></div>`).join("")}</div>
     <div class="field"><span>MCP profile / confirmation policy: ${esc(st.mcp_profile)} · ${esc(st.mcp_confirmation_policy)}</span></div>
@@ -1820,8 +1997,17 @@ document.addEventListener("click", async ev => {
         break;
       }
       case "palette-add": {
-        const fg = ctx(activeDoc()).foreground; const hex = (fg && fg.hex) || "#FF3366FF";
-        await doAction(() => api("palette/add", { document_id: activeDoc().document_id, hex }));
+        const doc = activeDoc(); const fg = ctx(doc).foreground; const hex = (fg && fg.hex) || "#FF3366FF";
+        if (!doc.palette) {
+          await doAction(() => api("palette/create", {
+            document_id: doc.document_id,
+            name: t("panel.palette", "Palette"),
+            entries: [{ hex }],
+            activate: true
+          }));
+        } else {
+          await doAction(() => api("palette/add", { document_id: doc.document_id, hex }));
+        }
         break;
       }
       case "palette-remove": {
