@@ -72,6 +72,38 @@ fn pixel_signature(value: &JsonValue) -> JsonValue {
     ])
 }
 
+fn pixel_at_staged(app: &mut PixoraApp, doc: &str, tx: &str, x: i64, y: i64) -> JsonValue {
+    let response = call(
+        app,
+        "get_pixel",
+        obj(vec![
+            ("document_id", doc.into()),
+            ("transaction_id", tx.into()),
+            ("x", x.into()),
+            ("y", y.into()),
+        ]),
+        &ui(),
+    );
+    assert_ok(&response)
+        .get("pixel")
+        .cloned()
+        .unwrap_or(JsonValue::Null)
+}
+
+fn pixel_hex_staged(app: &mut PixoraApp, doc: &str, tx: &str, x: i64, y: i64) -> String {
+    let value = pixel_at_staged(app, doc, tx, x, y);
+    if value.get("empty").and_then(JsonValue::as_bool) == Some(true) {
+        "#00000000".to_string()
+    } else {
+        value
+            .get("color")
+            .and_then(|c| c.get("hex"))
+            .and_then(JsonValue::as_str)
+            .unwrap_or("")
+            .to_string()
+    }
+}
+
 fn assert_same_pixels(app: &mut PixoraApp, doc_a: &str, doc_b: &str, width: i64, height: i64) {
     for y in 0..height {
         for x in 0..width {
@@ -217,6 +249,135 @@ fn create_grayscale(app: &mut PixoraApp) -> String {
     );
     let data = assert_ok(&response);
     s(data, "document_id").to_string()
+}
+
+#[test]
+fn tool_pointer_stages_live_preview_and_resets_before_commit() {
+    let mut t = test_app();
+    let ui_p = ui();
+
+    // Shape preview is rebuilt from the base on every move (old larger bounds vanish).
+    let (doc_a, _la, _fa) = create_rgba(&mut t.app, 12, 12);
+    let (doc_b, _lb, _fb) = create_rgba(&mut t.app, 12, 12);
+    let (rect_session, rect_begin) = begin(
+        &mut t.app,
+        &doc_a,
+        "rectangle",
+        vec![
+            ("color", color("#FF0000")),
+            ("pointer", obj(vec![("x", 1.into()), ("y", 1.into())])),
+        ],
+        &ui_p,
+    );
+    let rect_tx = s(&rect_begin, "transaction_id").to_string();
+    assert_eq!(pixel_hex_staged(&mut t.app, &doc_a, &rect_tx, 1, 1), "#FF0000");
+    assert_eq!(pixel_hex(&mut t.app, &doc_a, 1, 1), "#00000000");
+    assert_ok(&pointer_flat(&mut t.app, &rect_session, "move", 5, 5, &ui_p));
+    assert_eq!(pixel_hex_staged(&mut t.app, &doc_a, &rect_tx, 5, 5), "#FF0000");
+    assert_eq!(pixel_hex_staged(&mut t.app, &doc_a, &rect_tx, 3, 3), "#00000000");
+    // Shrinking the rectangle replaces the staged overlay instead of accumulating it.
+    assert_ok(&pointer_flat(&mut t.app, &rect_session, "move", 3, 3, &ui_p));
+    assert_eq!(pixel_hex_staged(&mut t.app, &doc_a, &rect_tx, 5, 5), "#00000000");
+    assert_eq!(pixel_hex_staged(&mut t.app, &doc_a, &rect_tx, 3, 3), "#FF0000");
+    assert_eq!(pixel_hex(&mut t.app, &doc_a, 3, 3), "#00000000");
+    assert_ok(&pointer_flat(&mut t.app, &rect_session, "up", 3, 3, &ui_p));
+    let rect_end = end_session(&mut t.app, &rect_session, &ui_p);
+    assert_eq!(s(assert_ok(&rect_end), "primitive"), "draw_rectangle");
+    assert_eq!(pixel_hex(&mut t.app, &doc_a, 3, 3), "#FF0000");
+    assert_eq!(pixel_hex(&mut t.app, &doc_a, 5, 5), "#00000000");
+    assert_ok(&call(
+        &mut t.app,
+        "draw_rectangle",
+        obj(vec![
+            ("document_id", doc_b.clone().into()),
+            (
+                "rect",
+                obj(vec![
+                    ("x", 1.into()),
+                    ("y", 1.into()),
+                    ("width", 3.into()),
+                    ("height", 3.into()),
+                ]),
+            ),
+            ("color", color("#FF0000")),
+        ]),
+        &ui_p,
+    ));
+    assert_same_pixels(&mut t.app, &doc_a, &doc_b, 12, 12);
+
+    // Semi-transparent pencil: the live overlay is reset before the final apply,
+    // so opacity is not applied twice and parity with the direct primitive holds.
+    let (doc_c, _lc, _fc) = create_rgba(&mut t.app, 12, 12);
+    let (doc_d, _ld, _fd) = create_rgba(&mut t.app, 12, 12);
+    let (pencil_session, pencil_begin) = begin(
+        &mut t.app,
+        &doc_c,
+        "pencil",
+        vec![
+            ("color", color("#FF0000")),
+            ("opacity", 128.into()),
+            ("ink", "normal".into()),
+            ("pointer", obj(vec![("x", 1.into()), ("y", 1.into())])),
+        ],
+        &ui_p,
+    );
+    let pencil_tx = s(&pencil_begin, "transaction_id").to_string();
+    assert_ok(&pointer_flat(&mut t.app, &pencil_session, "move", 4, 1, &ui_p));
+    let staged_hex = pixel_hex_staged(&mut t.app, &doc_c, &pencil_tx, 1, 1);
+    assert_ne!(staged_hex, "#00000000");
+    assert_eq!(pixel_hex(&mut t.app, &doc_c, 1, 1), "#00000000");
+    assert_ok(&pointer_flat(&mut t.app, &pencil_session, "up", 4, 1, &ui_p));
+    let pencil_end = end_session(&mut t.app, &pencil_session, &ui_p);
+    assert_eq!(s(assert_ok(&pencil_end), "primitive"), "draw_polyline");
+    assert_eq!(pixel_hex(&mut t.app, &doc_c, 1, 1), staged_hex);
+    assert_ok(&call(
+        &mut t.app,
+        "draw_polyline",
+        obj(vec![
+            ("document_id", doc_d.clone().into()),
+            ("points", JsonValue::array([point(1, 1), point(4, 1)])),
+            ("color", color("#FF0000")),
+            ("opacity", 128.into()),
+            ("ink", "normal".into()),
+        ]),
+        &ui_p,
+    ));
+    assert_same_pixels(&mut t.app, &doc_c, &doc_d, 12, 12);
+
+    // Cancel discards the staged preview and restores the committed pixels.
+    let rev_before = n(
+        assert_ok(&call(
+            &mut t.app,
+            "get_document_info",
+            obj(vec![("document_id", doc_c.clone().into())]),
+            &ui_p,
+        )),
+        "revision",
+    );
+    let (cancel_probe, cancel_begin) = begin(
+        &mut t.app,
+        &doc_c,
+        "pencil",
+        vec![
+            ("color", color("#00FF00")),
+            ("pointer", obj(vec![("x", 6.into()), ("y", 6.into())])),
+        ],
+        &ui_p,
+    );
+    let cancel_tx = s(&cancel_begin, "transaction_id").to_string();
+    assert_eq!(pixel_hex_staged(&mut t.app, &doc_c, &cancel_tx, 6, 6), "#00FF00");
+    assert_ok(&cancel_session(&mut t.app, &cancel_probe, &ui_p));
+    assert_eq!(pixel_hex(&mut t.app, &doc_c, 6, 6), "#00000000");
+    let rev_after = n(
+        assert_ok(&call(
+            &mut t.app,
+            "get_document_info",
+            obj(vec![("document_id", doc_c.clone().into())]),
+            &ui_p,
+        )),
+        "revision",
+    );
+    assert_eq!(rev_after, rev_before);
 }
 
 #[test]

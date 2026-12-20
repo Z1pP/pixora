@@ -2174,17 +2174,24 @@ impl DesktopApp {
             })?
             .to_string();
         let mutates = b_at(&begin, "mutates_document").unwrap_or(false);
+        let transaction_id = s_at(&begin, "transaction_id").map(str::to_string);
+        let has_staged_tx = transaction_id.is_some();
         let mut preview = begin.get("preview").cloned();
         if let Some(tab) = self.state.find_tab_mut(doc_id) {
             tab.gesture = Some(GestureState {
                 session_id: session_id.clone(),
                 tool_id: tool.clone(),
                 mutates_document: mutates,
+                transaction_id,
                 start_canvas: (canvas_x, canvas_y),
                 last_canvas: (canvas_x, canvas_y),
             });
             tab.tool_preview = begin.get("preview").cloned();
             tab.view.cursor_canvas = Some((canvas_x, canvas_y));
+            if has_staged_tx {
+                // The gesture transaction now carries a live overlay.
+                tab.tiles_valid = false;
+            }
             if let Some(obj) = modifiers.as_object() {
                 if obj.get("shift").and_then(JsonValue::as_bool) == Some(true) {
                     // Shift modifier is forwarded with pointer moves.
@@ -2237,6 +2244,10 @@ impl DesktopApp {
                 gesture.last_canvas = (canvas_x, canvas_y);
             }
             tab.tool_preview = data.get("preview").cloned();
+            if gesture.transaction_id.is_some() {
+                // A live preview changed the gesture overlay: refetch tiles.
+                tab.tiles_valid = false;
+            }
         }
         Ok(data)
     }
@@ -2275,6 +2286,9 @@ impl DesktopApp {
             if let Some(tab) = self.state.find_tab_mut(doc_id) {
                 tab.gesture = None;
                 tab.tool_preview = None;
+                if gesture.transaction_id.is_some() {
+                    tab.tiles_valid = false;
+                }
             }
             return Err(self.fail(error));
         }
@@ -2285,6 +2299,9 @@ impl DesktopApp {
                 if let Some(tab) = self.state.find_tab_mut(doc_id) {
                     tab.gesture = None;
                     tab.tool_preview = None;
+                    if gesture.transaction_id.is_some() {
+                        tab.tiles_valid = false;
+                    }
                 }
                 return Err(self.fail(error));
             }
@@ -2293,6 +2310,9 @@ impl DesktopApp {
             tab.gesture = None;
             tab.tool_preview = None;
             tab.view.cursor_canvas = Some((canvas_x, canvas_y));
+            if gesture.transaction_id.is_some() {
+                tab.tiles_valid = false;
+            }
             if gesture.tool_id == "zoom" {
                 if let Some(intent) = end.get("view_intent") {
                     let direction = s_at(intent, "direction").unwrap_or("in");
@@ -2366,6 +2386,9 @@ impl DesktopApp {
         if let Some(tab) = self.state.find_tab_mut(doc_id) {
             tab.gesture = None;
             tab.tool_preview = None;
+            if gesture.transaction_id.is_some() {
+                tab.tiles_valid = false;
+            }
         }
         let data = data.map_err(|e| self.fail(e))?;
         let _ = self.poll();
@@ -2398,6 +2421,11 @@ impl DesktopApp {
         }
         let staged_tx = param_str(params, "transaction_id")
             .map(str::to_string)
+            .or_else(|| {
+                tab.gesture
+                    .as_ref()
+                    .and_then(|gesture| gesture.transaction_id.clone())
+            })
             .or_else(|| {
                 if tab.view.staged_preview && tab.has_ai_lease() {
                     tab.lease_transaction_id().map(str::to_string)
@@ -2692,6 +2720,7 @@ impl DesktopApp {
             None
         };
         let tool_bounds = tab.tool_preview.as_ref().and_then(preview_bounds);
+        let overlay_staged = staged && !tab.has_active_gesture();
         let mut overlays = CanvasOverlays {
             grid_spacing: if view.grid_visible {
                 let grid = tab.info.get("settings").and_then(|s| s.get("grid"));
@@ -2713,7 +2742,7 @@ impl DesktopApp {
             } else {
                 None
             },
-            staged,
+            staged: overlay_staged,
         };
         if !view.grid_visible {
             overlays.grid_spacing = None;

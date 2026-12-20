@@ -828,7 +828,7 @@ $("canvasWrap").addEventListener("mousedown", async ev => {
   try {
     await api("pointer/down", { document_id: doc.document_id, screen_x: p.x, screen_y: p.y, modifiers: modifiers(ev) });
     gestureActive = true;
-    scheduleCanvas(10);
+    scheduleCanvas(0);
   } catch (e) { showError(e); }
 });
 window.addEventListener("mousemove", async ev => {
@@ -858,7 +858,7 @@ window.addEventListener("mousemove", async ev => {
     const p = screenPoint(ev);
     try {
       await api("pointer/move", { document_id: doc.document_id, screen_x: p.x, screen_y: p.y, modifiers: modifiers(ev) });
-      scheduleCanvas(45);
+      scheduleCanvas(0);
     } catch (e) { showError(e); gestureActive = false; }
   } else {
     scheduleCanvas(120);

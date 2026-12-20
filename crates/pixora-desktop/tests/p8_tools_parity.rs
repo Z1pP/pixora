@@ -598,6 +598,112 @@ fn pointer_cancel_rolls_back_and_invalid_transitions_are_rejected() {
     assert!(!b(&up, "gesture"));
 }
 
+fn canvas_image(ui: &mut pixora_desktop::DesktopApp, doc: &str) -> RgbaImage {
+    let data = ui
+        .web_command(
+            "canvas",
+            &obj(vec![
+                ("document_id", doc.into()),
+                ("zoom", JsonValue::Float(4.0)),
+                ("pan_x", JsonValue::Float(0.0)),
+                ("pan_y", JsonValue::Float(0.0)),
+                ("viewport_width", 80.into()),
+                ("viewport_height", 80.into()),
+            ]),
+        )
+        .expect("canvas");
+    let bytes = pixora_app::base64_decode(s(&data, "frame_png_base64")).expect("canvas base64");
+    RgbaImage::decode_png(&bytes).expect("canvas PNG")
+}
+
+#[test]
+fn pointer_drag_renders_live_preview_before_up() {
+    let mut t = test_ui();
+    let doc = create_doc(&mut t.ui, 16, 16, "rgba");
+    reset_view(&mut t.ui, &doc);
+    t.ui.web_command(
+        "view/update",
+        &obj(vec![
+            ("document_id", doc.clone().into()),
+            (
+                "patch",
+                obj(vec![
+                    ("zoom", JsonValue::Float(4.0)),
+                    ("pan_x", JsonValue::Float(0.0)),
+                    ("pan_y", JsonValue::Float(0.0)),
+                    ("viewport_width", 80.into()),
+                    ("viewport_height", 80.into()),
+                ]),
+            ),
+        ]),
+    )
+    .expect("view update");
+    prepare_tool(
+        &mut t.ui,
+        &doc,
+        "pencil",
+        obj(vec![
+            ("size", 1.into()),
+            ("brush_shape", "square".into()),
+            ("opacity", 255.into()),
+        ]),
+    );
+    t.ui.set_color(&doc, true, "#FF0000").expect("fg");
+    let rev_base = n(&t.ui.snapshot(), "document.info.revision");
+
+    // Canvas pixel (3,2) center is screen (14,10) at zoom 4, pan 0.
+    let blank = canvas_image(&mut t.ui, &doc);
+    assert_ne!(blank.get_pixel(14, 10), Some([255, 0, 0, 255]));
+
+    // Pointer down on canvas (2,2): preview appears from the initial point.
+    t.ui.pointer_down(&doc, 10.0, 10.0, &JsonValue::empty_object())
+        .expect("down");
+    let staged_down = canvas_image(&mut t.ui, &doc);
+    assert_eq!(staged_down.get_pixel(10, 10), Some([255, 0, 0, 255]));
+    assert_ne!(
+        preview(&mut t.ui, &doc).get_pixel(2, 2),
+        Some([255, 0, 0, 255]),
+        "commit must wait for pointer up"
+    );
+
+    // Move to canvas (6,2): pixels are already visible before pointer up.
+    t.ui.pointer_move(&doc, 26.0, 10.0, &JsonValue::empty_object())
+        .expect("move");
+    let staged_move = canvas_image(&mut t.ui, &doc);
+    assert_eq!(staged_move.get_pixel(14, 10), Some([255, 0, 0, 255]));
+    assert_eq!(staged_move.get_pixel(22, 10), Some([255, 0, 0, 255]));
+    assert_ne!(
+        preview(&mut t.ui, &doc).get_pixel(3, 2),
+        Some([255, 0, 0, 255]),
+        "live preview must not be committed before pointer up"
+    );
+
+    // Pointer up commits the same stroke once and invalidates preview tiles.
+    t.ui.pointer_up(&doc, 26.0, 10.0, &JsonValue::empty_object())
+        .expect("up");
+    let committed = preview(&mut t.ui, &doc);
+    assert_eq!(committed.get_pixel(2, 2), Some([255, 0, 0, 255]));
+    assert_eq!(committed.get_pixel(3, 2), Some([255, 0, 0, 255]));
+    assert_eq!(committed.get_pixel(6, 2), Some([255, 0, 0, 255]));
+    assert_eq!(n(&t.ui.snapshot(), "document.info.revision"), rev_base + 1);
+    let after_up = canvas_image(&mut t.ui, &doc);
+    assert_eq!(after_up.get_pixel(14, 10), Some([255, 0, 0, 255]));
+    assert_eq!(undo_depth(&mut t.ui, &doc), 1);
+
+    // Cancelling a live preview restores the committed canvas immediately.
+    t.ui.set_color(&doc, true, "#00FF00").expect("fg2");
+    t.ui.pointer_down(&doc, 10.0, 34.0, &JsonValue::empty_object())
+        .expect("down 2");
+    t.ui.pointer_move(&doc, 26.0, 34.0, &JsonValue::empty_object())
+        .expect("move 2");
+    let green_preview = canvas_image(&mut t.ui, &doc);
+    assert_eq!(green_preview.get_pixel(14, 34), Some([0, 255, 0, 255]));
+    t.ui.pointer_cancel(&doc).expect("cancel");
+    let after_cancel = canvas_image(&mut t.ui, &doc);
+    assert_ne!(after_cancel.get_pixel(14, 34), Some([0, 255, 0, 255]));
+    assert_eq!(n(&t.ui.snapshot(), "document.info.revision"), rev_base + 1);
+}
+
 #[test]
 fn shortcuts_cover_all_tools_and_modifier_variants() {
     let mut t = test_ui();

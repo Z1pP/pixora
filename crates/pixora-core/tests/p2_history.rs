@@ -229,6 +229,49 @@ fn noop_commit_isolation_and_rollback() {
 }
 
 #[test]
+fn reset_staged_restores_base_and_clears_failed_overlay() {
+    let doc = base_document();
+    let (mut engine, _clock) = engine_for(doc.clone());
+    let ids = FixedIds::new();
+    let base_color = Rgba8::opaque(10, 20, 30);
+    let mut scope = engine.begin_transaction();
+    assert!(edit_pixel(&mut scope, &ids, 2, 3, Rgba8::opaque(200, 10, 20)).unwrap());
+    assert_eq!(scope.state(), TransactionState::Staging);
+
+    // A failed overlay operation still resets to a usable base overlay.
+    let err = scope
+        .mutator_mut()
+        .unwrap()
+        .rename_layer(&lid("lyr_missing"), "x")
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::LayerNotFound);
+    assert_eq!(scope.state(), TransactionState::Failed);
+    scope.reset_staged().unwrap();
+    assert_eq!(scope.state(), TransactionState::Open);
+    assert_eq!(cel_pixel(scope.document(), 2, 3), base_color);
+    let mutator = scope.mutator().unwrap();
+    assert!(!mutator.has_changes());
+    assert_eq!(mutator.command_count(), 0);
+    assert_eq!(mutator.staging_bytes(), 0);
+    assert!(mutator.dirty_summary().is_empty());
+    assert_eq!(cel_pixel(engine.snapshot().document(), 2, 3), base_color);
+
+    // A replacement preview commits only its final staged change, once.
+    let color = Rgba8::new(1, 2, 3, 255);
+    assert!(edit_pixel(&mut scope, &ids, 4, 5, color).unwrap());
+    assert_eq!(scope.state(), TransactionState::Staging);
+    let outcome = engine.commit(&mut scope, ui_commit("live preview")).unwrap();
+    assert_eq!(outcome.revision, 2);
+    assert_eq!(engine.history().len(), 1);
+    assert_eq!(cel_pixel(engine.snapshot().document(), 2, 3), base_color);
+    assert_eq!(cel_pixel(engine.snapshot().document(), 4, 5), color);
+
+    // Terminal scopes reject further resets.
+    let err = scope.reset_staged().unwrap_err();
+    assert_eq!(err.code, ErrorCode::Conflict);
+}
+
+#[test]
 fn commit_validation_failure_marks_scope_failed_without_mainline_change() {
     let (mut engine, _clock) = engine_for(base_document());
     let rev_before = engine.snapshot().revision();

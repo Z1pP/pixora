@@ -330,6 +330,22 @@ impl DocumentMutator {
         }
     }
 
+    /// Discards the staged overlay and restores the working document to
+    /// `base_document`, clearing logs, budgets, failure state and summaries.
+    ///
+    /// Used by interactive live previews that re-derive the current gesture
+    /// over the transaction base on every pointer update.
+    pub fn reset_to_base(&mut self, base_document: &Document) {
+        self.working = base_document.clone();
+        self.log.clear();
+        self.sessions.clear();
+        self.dirty = DirtySummary::empty();
+        self.summary = ChangeSummary::default();
+        self.command_count = 0;
+        self.staging_bytes = 0;
+        self.failed = false;
+    }
+
     /// Read-your-writes view of the staged document.
     pub fn document(&self) -> &Document {
         &self.working

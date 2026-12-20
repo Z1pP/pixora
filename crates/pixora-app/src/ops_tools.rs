@@ -12,7 +12,7 @@ use pixora_core::geometry::{IntRect, Rect};
 use pixora_core::tools::{
     snap_to_angle, Brush, BrushShape, PointerEvent, PointerEventKind, ToolPreview, ToolSession,
 };
-use pixora_core::util::{CoreError, CoreResult, ErrorCode, JsonValue, SessionId, TransactionId};
+use pixora_core::util::{CoreError, CoreResult, DocumentId, ErrorCode, JsonValue, SessionId, TransactionId};
 
 use crate::app::{PixoraApp, ToolSessionRuntime};
 use crate::mutations;
@@ -164,6 +164,55 @@ fn tool_base_params(params: &JsonValue) -> JsonValue {
         }
     }
     out
+}
+
+fn tool_operation_base(document_id: &DocumentId, stored_params: &JsonValue) -> JsonValue {
+    let mut base = tool_base_params(stored_params);
+    base.insert("document_id", document_id.as_str().to_string());
+    if let Some(context_id) = stored_params.get("context_id").filter(|v| !v.is_null()) {
+        base.insert("context_id", context_id.clone());
+    }
+    base
+}
+
+/// Rebuilds the transaction overlay from the committed base using the current
+/// gesture as a live preview. Preview failures are ignored; the overlay is
+/// reset again before the authoritative `tool_end` mutation.
+fn stage_tool_preview(
+    app: &mut PixoraApp,
+    document_id: &DocumentId,
+    tx_id: &TransactionId,
+    tool_id: &str,
+    stored_params: &JsonValue,
+    points: &[PointerEvent],
+    options: &CallOptions,
+) {
+    let base = tool_operation_base(document_id, stored_params);
+    let Ok((operation, op_params)) = derive_primitive(tool_id, &base, points) else {
+        return;
+    };
+    let Ok(context_id) = app.combine_context_id(&op_params, options) else {
+        return;
+    };
+    let Ok(env) = app.op_env(&options.principal, document_id, context_id.as_ref()) else {
+        return;
+    };
+    let Some(doc) = app.documents.get_mut(document_id) else {
+        return;
+    };
+    let Some(active) = doc.active.as_mut().filter(|active| &active.id == tx_id) else {
+        return;
+    };
+    if active.scope.reset_staged().is_err() {
+        return;
+    }
+    let applied = match active.scope.mutator_mut() {
+        Ok(mutator) => mutations::apply(&env, mutator, &operation, &op_params).is_ok(),
+        Err(_) => false,
+    };
+    if !applied {
+        let _ = active.scope.reset_staged();
+    }
 }
 
 fn nice_bounds(points: &[PointerEvent]) -> Option<IntRect> {
@@ -555,6 +604,20 @@ fn begin_tool_session(
         }
         preview_json = Some(json);
     }
+    if let Some(tx) = &tx_id {
+        let initial_points = core.points().to_vec();
+        if !initial_points.is_empty() {
+            stage_tool_preview(
+                app,
+                &doc_id,
+                tx,
+                &tool_id,
+                &stored_params,
+                &initial_points,
+                options,
+            );
+        }
+    }
     let session_id = app.ids.next_session_id();
     let runtime = ToolSessionRuntime {
         principal_id: options.principal.id.clone(),
@@ -724,6 +787,7 @@ fn tool_pointer(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions) 
         }
     }
     let cancelling = event.kind == PointerEventKind::Cancel;
+    let stage_preview = matches!(event.kind, PointerEventKind::Down | PointerEventKind::Move);
     if let Err(error) = runtime.core.pointer(event) {
         let tx_id = runtime.tx_id.clone();
         app.tool_sessions.remove(&session_id);
@@ -768,7 +832,25 @@ fn tool_pointer(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions) 
     }
     let state = runtime.core.state().as_str().to_string();
     let tool_id = runtime.tool_id.clone();
+    let document_id = runtime.document_id.clone();
+    let tx_id = runtime.tx_id.clone();
+    let stored_params = if stage_preview {
+        Some(runtime.stored_params.clone())
+    } else {
+        None
+    };
     let view_intent = runtime.core.view_intent().cloned();
+    if let (Some(tx_id), Some(stored_params)) = (tx_id.as_ref(), stored_params.as_ref()) {
+        stage_tool_preview(
+            app,
+            &document_id,
+            tx_id,
+            &tool_id,
+            stored_params,
+            &points,
+            options,
+        );
+    }
     let mut data = JsonValue::object([
         ("session_id", session_id.as_str().to_string().into()),
         ("tool_id", tool_id.into()),
@@ -861,11 +943,7 @@ fn tool_end(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions) -> C
         }
     }
     core.finish()?;
-    let mut base = tool_base_params(&stored_params);
-    base.insert("document_id", document_id.as_str().to_string());
-    if let Some(context_id) = stored_params.get("context_id").filter(|v| !v.is_null()) {
-        base.insert("context_id", context_id.clone());
-    }
+    let base = tool_operation_base(&document_id, &stored_params);
     let points: Vec<PointerEvent> = core.points().to_vec();
     if tx_id.is_none() {
         // Read-only tools: zoom returns a ViewIntent; eyedropper picks a colour.
@@ -942,6 +1020,12 @@ fn tool_end(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions) -> C
         ));
     };
     let op_result = {
+        if let Err(error) = active.scope.reset_staged() {
+            active.state = TxState::Failed;
+            add_active_to_doc(app, &document_id, active);
+            rollback_failed_session(app, &tx_id, &options.principal);
+            return Err(error);
+        }
         let mutator = active.scope.mutator_mut()?;
         mutations::apply(&env, mutator, &operation, &op_params)
     };

@@ -87,6 +87,30 @@ impl TransactionScope {
         }
     }
 
+    /// Discards all staged overlay changes and restores the transaction base.
+    ///
+    /// The transaction stays open (and can be staged again), including when
+    /// the overlay was marked failed by a preview operation. Terminal scopes
+    /// reject the reset with `CONFLICT`.
+    pub fn reset_staged(&mut self) -> CoreResult<()> {
+        if self.terminal.is_some() {
+            return Err(
+                CoreError::new(ErrorCode::Conflict, "Transaction is already finished").with_details(
+                    JsonValue::object([("state", format!("{:?}", self.state()).into())]),
+                ),
+            );
+        }
+        let base = self.base_snapshot.document();
+        let Some(mutator) = self.mutator.as_mut() else {
+            return Err(CoreError::new(
+                ErrorCode::InternalError,
+                "Transaction overlay is missing",
+            ));
+        };
+        mutator.reset_to_base(base);
+        Ok(())
+    }
+
     /// Staging mutator handle, if the overlay is still present.
     pub fn mutator(&self) -> Option<&DocumentMutator> {
         self.mutator.as_ref()

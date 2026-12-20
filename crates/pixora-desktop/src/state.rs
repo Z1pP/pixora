@@ -637,6 +637,7 @@ pub struct GestureState {
     pub session_id: String,
     pub tool_id: String,
     pub mutates_document: bool,
+    pub transaction_id: Option<String>,
     pub start_canvas: (i32, i32),
     pub last_canvas: (i32, i32),
 }
