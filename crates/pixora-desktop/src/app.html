@@ -662,7 +662,23 @@ async function refreshState(redrawCanvas = true) {
   applySnapshot(snap);
   if (redrawCanvas) await refreshCanvas();
 }
+function snapshotKey(snap) {
+  if (!snap || typeof snap !== "object" || Array.isArray(snap)) return JSON.stringify(snap);
+  // Diagnostic counters/cache stats change on every poll and are not rendered;
+  // exclude them so idle polling does not rebuild the DOM under the pointer.
+  const copy = Object.assign({}, snap);
+  delete copy.counters;
+  delete copy.cache;
+  return JSON.stringify(copy);
+}
 function applySnapshot(snap) {
+  const nextKey = snapshotKey(snap);
+  if (S.snap && S.snapKey === nextKey) {
+    S.snap = snap;
+    S.strings = snap.strings || {};
+    return;
+  }
+  S.snapKey = nextKey;
   const previousDoc = activeDoc();
   S.snap = snap;
   S.strings = snap.strings || {};
@@ -961,13 +977,19 @@ function renderTabs() {
       <button class="close" data-action="tab-close" data-doc="${esc(tab.document_id)}" data-modified="${tab.modified ? 1 : 0}" aria-label="${esc(t("action.close", "Close"))}">${icon("close")}</button>
     </div>`).join("") + add;
 }
+let lastToolbarHtml = null;
+let lastToolbarLabel = null;
 function renderToolbar() {
   const doc = activeDoc();
   const tools = (S.snap && S.snap.tools) || [];
   const active = doc ? doc.view.current_tool : null;
   const activeLabel = $("activeToolName");
-  if (activeLabel) activeLabel.textContent = active ? t("tool." + active, active) : "";
-  $("toolbar").innerHTML = tools.map(tool => {
+  const labelText = active ? t("tool." + active, active) : "";
+  if (activeLabel && lastToolbarLabel !== labelText) {
+    activeLabel.textContent = labelText;
+    lastToolbarLabel = labelText;
+  }
+  const html = tools.map(tool => {
     const label = t("tool." + tool, tool);
     const short = TOOL_KEYS[tool] || "";
     const ico = TOOL_ICONS[tool] || "pencil";
@@ -975,6 +997,9 @@ function renderToolbar() {
       title="${esc(label)}${short ? " (" + esc(short) + ")" : ""}" aria-label="${esc(label)}" aria-pressed="${tool === active}">
       ${icon(ico)}${short ? `<kbd>${esc(short)}</kbd>` : ""}</button>`;
   }).join("");
+  if (html === lastToolbarHtml) return;
+  lastToolbarHtml = html;
+  $("toolbar").innerHTML = html;
 }
 const TOOL_OPTION_KEYS = {
   pencil: ["size", "opacity", "ink", "brush_shape"],
