@@ -1,0 +1,22 @@
+[package]
+name = "pixora-mcp"
+description = "Pixora MCP adapter: thin stateless protocol facade over the Pixora Application API (stdio, modern 2026-07-28)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "pixora-mcp"
+path = "src/main.rs"
+
+[dependencies]
+pixora-app = { path = "../pixora-app" }
+pixora-observability = { path = "../pixora-observability" }
+
+[dev-dependencies]
+pixora-testkit = { path = "../pixora-testkit" }

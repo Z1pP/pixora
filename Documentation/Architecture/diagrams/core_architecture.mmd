@@ -1,0 +1,71 @@
+flowchart TB
+    subgraph ADAPTERS["Adapters (вне Core)"]
+        UI["Desktop UI"]
+        MCP["pixora-mcp"]
+        CLI["CLI / batch (позже)"]
+        TESTS["Test harness"]
+    end
+
+    subgraph APP["Application (PixoraApp / AppHost)"]
+        API["Application API<br/>Command · Query · Preview · Subscription · Tasks · Workspace · Interactive"]
+        SVCS["TransactionManager · Policy · TaskManager · EventBus · Artifact Store · Audit"]
+    end
+
+    subgraph CORE["Pixora Core"]
+        TOOLS["core/tools<br/>ToolRegistry · ToolRunner · ToolSession · ToolContext"]
+        ANIM["core/anim<br/>PlaybackPlanner · PlaybackSession · FrameNavigator · OnionSkinOptions"]
+        FORMATS["core/formats<br/>FormatRegistry · Reader/Writer · MigrationRegistry"]
+        DOCUMENT["core/document<br/>DocumentStore · DocumentMutator · DocumentSnapshot · Selection"]
+        RENDER["core/render<br/>Compositor · RenderPlan · BlendKernel · SceneTileCache · OnionSkinRenderer"]
+        MODEL["core/model<br/>Document · Sprite · Layer · Frame · Cel · Tag · PaletteSet"]
+        HISTORY["core/history<br/>Change · TransactionScope · HistoryTree · Checkpoint · MemoryPolicy"]
+        PIXEL["core/pixel<br/>PixelBuffer · Tile · TileArena · PixelDraft · TileDeltaSet · Region"]
+        COLOR["core/color<br/>ColorValue · ColorMapper · Palette · BlendMath · Gradient"]
+        GEOM["core/geometry + core/util<br/>Rect · Region · Result · ErrorCode · ports (Clock, IdGenerator, ByteSource/Sink)"]
+    end
+
+    UI --> API
+    MCP --> API
+    CLI --> API
+    TESTS --> API
+    API --> SVCS
+    SVCS --> TOOLS
+    SVCS --> DOCUMENT
+    SVCS --> FORMATS
+    SVCS --> ANIM
+    SVCS --> RENDER
+
+    TOOLS --> MODEL
+    TOOLS --> PIXEL
+    TOOLS --> COLOR
+    TOOLS --> HISTORY
+    TOOLS --> RENDER
+
+    ANIM --> MODEL
+    ANIM --> RENDER
+
+    FORMATS --> MODEL
+    FORMATS --> PIXEL
+    FORMATS --> COLOR
+    FORMATS --> HISTORY
+
+    DOCUMENT --> MODEL
+    DOCUMENT --> PIXEL
+    DOCUMENT --> HISTORY
+
+    RENDER --> MODEL
+    RENDER --> PIXEL
+    RENDER --> COLOR
+
+    MODEL --> PIXEL
+    MODEL --> COLOR
+    MODEL --> GEOM
+
+    HISTORY --> PIXEL
+    HISTORY --> GEOM
+
+    PIXEL --> GEOM
+    COLOR --> GEOM
+
+    classDef rule fill:#eef6ff,stroke:#335577,stroke-width:1px;
+    RULE["Правило зависимостей:<br/>Adapters → Application → Core → базовые типы.<br/>Обратные зависимости и циклы запрещены.<br/>Core не знает о UI, MCP, HTTP, JSON-RPC, ОС-окнах."]:::rule

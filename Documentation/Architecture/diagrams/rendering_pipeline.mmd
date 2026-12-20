@@ -1,0 +1,77 @@
+flowchart TB
+    REQ["RenderRequest<br/>docId · frameId · region? · background? · onionSkin? · previewLayers? · referenceLayers?"]
+
+    subgraph INPUT["Вход и план"]
+        SNAP["DocumentSnapshot (иммутабельный снимок ревизии)"]
+        PLAN["Построение RenderPlan<br/>дерево слоёв · baseOrder · zIndex · clip groups · isolated groups · visibility · opacity · blend · reference/background"]
+    end
+
+    REQ --> SNAP
+    SNAP --> PLAN
+
+    subgraph CACHE["SceneTileCache (fail-safe)"]
+        KEY["Ключ: (docId, frameId, tx, ty), scale=1"]
+        GET["Есть запись?"]
+        DEPS["computeSceneDeps:<br/>treeVersion · layerVersion(layerId) · celVersion(layerId, frameId) · contentId · paletteVersion · reference/background"]
+        VALID{"deps совпадают?"}
+        HIT["Возврат кэшированного тайла RGBA8 64x64"]
+    end
+
+    PLAN --> KEY
+    KEY --> GET
+    GET -->|"нет"| MISS["Рендер тайла CPU-эталоном"]
+    GET -->|"есть"| DEPS --> VALID
+    VALID -->|"да"| HIT
+    VALID -->|"нет (невалиден)"| MISS
+
+    subgraph CPU["CPU Compositor (эталон, чистая функция от snapshot+plan)"]
+        BG["1. Фон / подложка<br/>(checker/цвет для экрана/preview; экспорт PNG по умолчанию прозрачный)"]
+        LOOP["2. Обход элементов снизу вверх по (baseOrder + zIndex, zIndex)"]
+        SKIP{"видим? opacity>0?<br/>cel не пуст?"}
+        SKIPNODE["Пропуск элемента"]
+        GROUP{"Группа?"}
+        ISOLATE["Изолированный проход группы<br/>временный буфер в пределах тайла (64x64)"]
+        PASSTHRU["Pass-through (opacity=255, blend=normal,<br/>нет clipping-взаимодействий/эффектов)"]
+        CLIPQ{"clip group?"}
+        CLIP["Clip group: буфер<br/>1) базовый non-clipping слой<br/>2) clipping-слои: альфа x альфа базового,<br/>свои opacity/blend внутри<br/>3) наложение результата с opacity/blend базового"]
+        ELEM["Обычный слой/cel:<br/>alphaSrc = mul8(cel.opacity, layer.opacity)<br/>blend (W3C/Q8) + source-over"]
+        ONION["3. Onion skin (если запрошен): behind/in_front<br/>merge или red_blue_tint"]
+        PREVIEW["4. Preview-слои (ToolPreview / staged AI overlay) — эфемерно"]
+        OUT["Surface / тайл RGBA8 (straight, sRGB-кодированные значения)"]
+        BG --> LOOP --> SKIP
+        SKIP -->|"нет"| SKIPNODE
+        SKIP -->|"да"| GROUP
+        GROUP -->|"да"| ISOLATE --> CLIPQ
+        GROUP -->|"нет"| CLIPQ
+        CLIPQ -->|"да"| CLIP --> ELEM
+        CLIPQ -->|"нет"| ELEM
+        ISOLATE -.-> PASSTHRU
+        ELEM --> ONION --> PREVIEW --> OUT
+    end
+
+    MISS --> CPU
+    OUT --> PUT["cache.put(key, tile, deps, weight)"]
+    PUT --> KEY
+    OUT --> RET["Возврат тайла/региона потребителю"]
+
+    subgraph CONSUMERS["Потребители"]
+        UI["UI: get_render_tiles + оверлеи (сетка, выделение, курсор, AI highlight)"]
+        PREV["Preview API / MCP get_document_preview → PNG"]
+        EXP["Export: PNG · GIF · Sprite Sheet · ASE (тот же CPU-путь, без onion/overlay)"]
+    end
+    RET --> UI
+    RET --> PREV
+    RET --> EXP
+
+    subgraph INVALIDATION["Инвалидация (в дополнение к проверке deps)"]
+        EV["DocumentCommitted / UndoRedoApplied: dirty {region, layerIds, frameIds, fullFrames, structureChanged, paletteChanged}"]
+        INV["CompositorCache.invalidate(event):<br/>пиксельные тайлы региона · свойства слоя · структура/порядок · палитра · кадры"]
+    end
+    EV --> INV --> KEY
+
+    subgraph GPU["Будущее"]
+        GPUB["GpuRenderBackend (позже): те же BlendKernel, обязательное совпадение с golden CPU"]
+        PRES["GpuPresentBackend (v1.0, опция): только презентация/масштабирование готовых CPU-тайлов"]
+    end
+    OUT -.-> PRES
+    CPU -.-> GPUB

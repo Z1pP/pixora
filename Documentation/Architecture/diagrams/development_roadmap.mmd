@@ -1,0 +1,47 @@
+flowchart TB
+    P0["P0. Foundation<br/>стек · модули · порты/типы · test-kit · CI · ADR-процесс · security-каркас"]
+    P1["P1. Core Data Model · Pixel Engine · Color<br/>Document/Sprite/Layer/Frame/Cel · PixelBuffer 64x64 · CoW/PixelDraft · ColorValue · 19 blend-формул · median cut"]
+    P2["P2. History/Transactions · Rendering core<br/>Change · TransactionScope · HistoryTree · checkpoints · CPU Compositor · SceneTileCache · invalidation"]
+    P3["P3. Application API · headless tools<br/>PixoraApp (Command/Query/Preview/Subscription/Task/Workspace/Interactive)<br/>TransactionManager/lease/TTL/idempotency · apply_operations · ToolEngine/12 примитивов · preview PNG"]
+    P4["P4. MCP Vertical Slice 0 (ранняя проверка)<br/>pixora-mcp stdio · MCP 2026-07-28 · server/discover · tools/list/call · минимальный каталог<br/>begin/commit/rollback · get_document_preview (staged) · ошибки/progress/cancel · MRTR на destructive"]
+    P5["P5. Full Tool Engine · Animation · Rendering cache<br/>12 интерактивных инструментов · PlaybackPlanner/Session · onion skin · frame/tag ops<br/>scene/preview cache · параллельный рендер · get_render_tiles"]
+    P6["P6. File Format Engine<br/>.pixora (chunks/TOC/CRC32C/миграции/recovery) · PNG · Sprite Sheet+JSON · JSON metadata<br/>ASE import/export · GIF export · палитровые кодеки · FileService/WorkspaceRoot · recovery journal"]
+    P7["P7. Full MCP<br/>59 инструментов · resources/templates · 6 prompts · stdio + loopback Streamable HTTP<br/>Tasks extension · MRTR/confirm · subscriptions/listen · attached RPC · legacy 2025-11-25 (опц.) · security/audit"]
+    P8["P8. Desktop UI<br/>Canvas View · Toolbar · Layers · Timeline · Palette · Properties · AI Activity/баннер<br/>диалоги · File Browser · Settings · parity UI↔MCP · incremental updates"]
+    P9["P9. Integration · Hardening · Release<br/>S01–S28 · fuzz/soak · security review · benchmarks/baselines · docs · упаковка · RC"]
+
+    P0 --> P1 --> P2 --> P3 --> P4
+    P4 --> P5 --> P6 --> P7 --> P8 --> P9
+
+    PAR1["Параллельно: кодеки PNG/палитр/парсеры (P2–P5)"]
+    PAR2["Параллельно: benchmark-харнесс и генераторы D1–D9 (P1–P3)"]
+    PAR3["Параллельно: in-memory MCP-транспорт и parity DSL (P3–P4)"]
+    PAR4["Ранний прототип Canvas View на тестовом AppHost (P7) — опционально"]
+
+    PAR1 -.-> P6
+    PAR2 -.-> P5
+    PAR3 -.-> P4
+    PAR4 -.-> P8
+
+    G0{{"G0: фундамент и CI"}}
+    G1{{"G1: модель/пиксели/история/рендер доказаны"}}
+    G2{{"G2: headless-редактор через API"}}
+    G3{{"G3: MCP-срез принят реальным хостом; выводы по API/протоколу"}}
+    G4{{"G4: полные инструменты/анимация/кэш"}}
+    G5{{"G5: форматы/round-trip/fuzz/recovery"}}
+    G6{{"G6: полный MCP + security + parity"}}
+    G7{{"G7: UI + AI Activity + parity UI↔MCP"}}
+    G8{{"G8: релиз-кандидат S01–S28"}}
+
+    P0 --> G0
+    P2 --> G1
+    P3 --> G2
+    P4 --> G3
+    P5 --> G4
+    P6 --> G5
+    P7 --> G6
+    P8 --> G7
+    P9 --> G8
+
+    TRIG["После v1.0 (по триггерам, ADR-0016): CLI/batch · расширенные кисти/атласы · tilemap<br/>GPU-композитор/шейдеры · plugin/scripting runtime · advanced color · удалённый MCP"]
+    P9 -.-> TRIG

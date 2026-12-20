@@ -1,0 +1,17 @@
+[package]
+name = "pixora-app"
+description = "Pixora Application API (PixoraApp): commands, queries, preview, subscriptions, tasks, transactions and headless tools."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pixora-core = { path = "../pixora-core" }
+
+[dev-dependencies]
+pixora-testkit = { path = "../pixora-testkit" }

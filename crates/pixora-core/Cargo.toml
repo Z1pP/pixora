@@ -1,0 +1,13 @@
+[package]
+name = "pixora-core"
+description = "Pixora Core: domain types, geometry, base ports and policy configuration (P0 foundation)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

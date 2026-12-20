@@ -1,0 +1,21 @@
+[package]
+name = "pixora-adapter-native"
+description = "Pixora Desktop native window shell (WebView2/WKWebView/WebKitGTK) over the existing loopback UI server."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "pixora-desktop-native"
+path = "src/main.rs"
+
+[dependencies]
+pixora-app = { path = "../pixora-app" }
+pixora-desktop = { path = "../pixora-desktop" }
+tao = "0.38"
+wry = "0.58"

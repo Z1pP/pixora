@@ -1,0 +1,1181 @@
+<!doctype html>
+<html lang="ru" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pixora</title>
+<style>
+:root {
+  --bg: #16171c; --bg2: #1e2027; --bg3: #282b35; --fg: #e8eaf0; --muted: #9aa0b0;
+  --border: #343846; --accent: #4aa8ff; --accent2: #ff7a3d; --danger: #ff5566;
+  --ok: #4fd18b; --warn: #ffcc55; --canvas-bg: #101116;
+}
+html[data-theme="light"] {
+  --bg: #f4f5f8; --bg2: #ffffff; --bg3: #e8ebf1; --fg: #1b1e27; --muted: #5f6678;
+  --border: #c9cedb; --accent: #1667c9; --accent2: #c94d16; --danger: #c92a3c;
+  --ok: #1b8f54; --warn: #9a6b00; --canvas-bg: #d9dce5;
+}
+html.high-contrast { --bg:#000; --bg2:#0b0b0b; --bg3:#191919; --fg:#fff; --muted:#d0d0d0; --border:#fff; --accent:#5cc8ff; }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font-family: system-ui, "Segoe UI", sans-serif; }
+body { overflow: hidden; font-size: 0.86rem; }
+button, input, select, textarea { font: inherit; color: var(--fg); background: var(--bg2); border: 1px solid var(--border); border-radius: 4px; padding: 4px 7px; }
+button { cursor: pointer; background: var(--bg3); }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+button.primary { background: var(--accent); color: #06101f; border-color: var(--accent); font-weight: 600; }
+button.danger { border-color: var(--danger); color: var(--danger); }
+button.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 22%, var(--bg3)); }
+#app { display: flex; flex-direction: column; height: 100%; }
+.menubar { display: flex; align-items: center; gap: 4px; padding: 5px 8px; background: var(--bg2); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.brand { font-weight: 800; color: var(--accent); margin-right: 8px; letter-spacing: .5px; }
+.spacer { flex: 1; }
+.tabs { display: flex; gap: 2px; padding: 3px 6px 0; background: var(--bg2); border-bottom: 1px solid var(--border); min-height: 28px; overflow-x: auto; }
+.tab { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid var(--border); border-bottom: none; border-radius: 5px 5px 0 0; background: var(--bg); cursor: pointer; white-space: nowrap; }
+.tab.active { background: var(--bg3); border-color: var(--accent); }
+.tab .mod { color: var(--warn); }
+.tab .close { border: none; background: transparent; padding: 0 3px; color: var(--muted); }
+.workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: 250px 1fr 270px; gap: 4px; padding: 4px; }
+aside, .center { min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 4px; overflow: hidden; }
+.panel { background: var(--bg2); border: 1px solid var(--border); border-radius: 5px; padding: 6px; overflow: auto; }
+.panel h3 { margin: 0 0 5px; font-size: 0.78rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); display: flex; justify-content: space-between; align-items: center; }
+.left .panel { flex: 1; }
+.right .panel { flex: 1; }
+.center { display: grid; grid-template-rows: auto 1fr auto; }
+.canvas-wrap { position: relative; background: var(--canvas-bg); border: 1px solid var(--border); border-radius: 5px; overflow: hidden; display: flex; align-items: flex-start; justify-content: flex-start; min-height: 120px; }
+#canvasImg { image-rendering: pixelated; user-select: none; display: block; cursor: crosshair; }
+#previewBox { position: absolute; border: 2px dashed var(--accent2); pointer-events: none; display: none; }
+.banner { background: color-mix(in srgb, var(--accent2) 25%, var(--bg2)); border: 1px solid var(--accent2); border-radius: 5px; padding: 6px 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.banner.hidden, .hidden { display: none !important; }
+.start { background: var(--bg2); border: 1px solid var(--border); border-radius: 5px; padding: 18px; margin: 12px; overflow: auto; }
+.start h2 { margin: 0 0 8px; }
+.status { display: flex; gap: 12px; padding: 4px 8px; background: var(--bg2); border-top: 1px solid var(--border); font-size: 0.78rem; color: var(--muted); flex-wrap: wrap; align-items: center; }
+.status b { color: var(--fg); font-weight: 600; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 3px; margin-bottom: 6px; }
+.tool-btn { min-width: 30px; padding: 4px 5px; font-size: 0.72rem; title: attr(data-title); }
+.row { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; margin: 3px 0; }
+.row > label { display: flex; gap: 3px; align-items: center; color: var(--muted); font-size: 0.76rem; }
+.row input[type="number"] { width: 62px; }
+.row input[type="text"] { min-width: 0; flex: 1; }
+.list { display: flex; flex-direction: column; gap: 2px; }
+.item { display: flex; align-items: center; gap: 4px; padding: 3px 4px; border: 1px solid transparent; border-radius: 4px; }
+.item:hover { background: var(--bg3); }
+.item.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, var(--bg2)); }
+.item.ai-hit { box-shadow: inset 3px 0 0 var(--accent2); }
+.item .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item .tag { color: var(--muted); font-size: 0.72rem; }
+.icon-btn { border: none; background: transparent; padding: 0 3px; }
+.swatches { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 5px; }
+.swatch { width: 22px; height: 22px; padding: 0; border: 1px solid var(--border); border-radius: 3px; }
+.swatch.transparent { background-image: linear-gradient(45deg,#888 25%,transparent 25%),linear-gradient(-45deg,#888 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#888 75%),linear-gradient(-45deg,transparent 75%,#888 75%); background-size: 8px 8px; }
+.fg-bg { display: flex; align-items: center; gap: 6px; }
+.big-swatch { width: 34px; height: 34px; border: 2px solid var(--border); border-radius: 4px; }
+.timeline-panel { min-height: 170px; max-height: 230px; }
+.frames { display: flex; gap: 3px; overflow-x: auto; padding-bottom: 4px; }
+.frame-chip { min-width: 44px; text-align: center; padding: 4px; }
+.frame-chip.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, var(--bg3)); }
+.cel-grid { border-collapse: collapse; margin-top: 4px; }
+.cel-grid td, .cel-grid th { border: 1px solid var(--border); padding: 1px 5px; font-size: 0.72rem; text-align: center; }
+.cel-grid .filled { background: color-mix(in srgb, var(--accent) 45%, var(--bg2)); }
+.task { border: 1px solid var(--border); border-radius: 4px; padding: 4px; margin: 3px 0; font-size: 0.76rem; }
+.muted { color: var(--muted); }
+.toasts { position: fixed; right: 10px; bottom: 32px; display: flex; flex-direction: column; gap: 5px; z-index: 40; max-width: 360px; }
+.toast { background: var(--bg3); border: 1px solid var(--border); border-left: 4px solid var(--accent); padding: 6px 9px; border-radius: 4px; box-shadow: 0 3px 12px #0008; font-size: 0.8rem; }
+.toast.error { border-left-color: var(--danger); }
+.modal-backdrop { position: fixed; inset: 0; background: #0009; display: flex; align-items: center; justify-content: center; z-index: 50; }
+.modal { background: var(--bg2); border: 1px solid var(--border); border-radius: 8px; min-width: 320px; max-width: min(640px, 94vw); max-height: 88vh; overflow: auto; padding: 12px; box-shadow: 0 12px 40px #000b; }
+.modal h2 { margin: 0 0 8px; font-size: 1rem; }
+.modal .field { display: flex; flex-direction: column; gap: 2px; margin: 6px 0; }
+.modal .field > span { color: var(--muted); font-size: 0.76rem; }
+.modal .actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px; }
+.preview-img { max-width: 100%; image-rendering: pixelated; border: 1px solid var(--border); background: #222; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+@media (max-width: 960px) { .workspace { grid-template-columns: 200px 1fr; } aside.right { display: none; } }
+html.reduce-motion * { transition: none !important; animation: none !important; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header class="menubar" role="menubar" aria-label="Main menu">
+    <span class="brand">◆ Pixora</span>
+    <button data-action="dialog-new" data-i18n="action.new" title="Ctrl+N">New</button>
+    <button data-action="dialog-open" data-i18n="action.open" title="Ctrl+O">Open</button>
+    <button data-action="cmd" data-cmd="file.save" id="btnSave" data-i18n="action.save" title="Ctrl+S">Save</button>
+    <button data-action="dialog-save-as" data-i18n="action.save_as" title="Ctrl+Shift+S">Save as…</button>
+    <button data-action="dialog-export" id="btnExport" data-i18n="action.export" title="Ctrl+E">Export…</button>
+    <span class="spacer"></span>
+    <button data-action="cmd" data-cmd="edit.undo" id="btnUndo" data-i18n="action.undo" title="Ctrl+Z">Undo</button>
+    <button data-action="cmd" data-cmd="edit.redo" id="btnRedo" data-i18n="action.redo" title="Ctrl+Y">Redo</button>
+    <button data-action="dialog-settings" data-i18n="action.settings">Settings</button>
+    <button data-action="dialog-recovery" data-i18n="menu.help">Help</button>
+  </header>
+  <nav class="tabs" id="tabs" role="tablist" aria-label="Documents"></nav>
+  <main class="workspace">
+    <aside class="left">
+      <section class="panel" aria-label="Tools">
+        <h3><span data-i18n="panel.tools">Tools</span></h3>
+        <div id="toolbar" class="toolbar" role="toolbar"></div>
+        <div id="toolOptions"></div>
+      </section>
+      <section class="panel" aria-label="Layers">
+        <h3><span data-i18n="panel.layers">Layers</span><span class="row" id="layerActions"></span></h3>
+        <div id="layers" class="list"></div>
+      </section>
+      <section class="panel" aria-label="Palette">
+        <h3><span data-i18n="panel.palette">Palette</span></h3>
+        <div id="palette"></div>
+      </section>
+    </aside>
+    <section class="center">
+      <div id="aiBanner" class="banner hidden" role="status"></div>
+      <div id="startScreen" class="start hidden"></div>
+      <div id="canvasWrap" class="canvas-wrap" tabindex="0" aria-label="Canvas view">
+        <img id="canvasImg" alt="Document canvas" draggable="false">
+        <div id="previewBox"></div>
+      </div>
+      <section class="panel timeline-panel" aria-label="Timeline">
+        <h3><span data-i18n="panel.timeline">Timeline</span><span id="animSummary" class="muted"></span></h3>
+        <div id="playback" class="row"></div>
+        <div id="tags" class="row"></div>
+        <div id="frames" class="frames"></div>
+        <div id="celGrid"></div>
+      </section>
+    </section>
+    <aside class="right">
+      <section class="panel" aria-label="AI Activity">
+        <h3><span data-i18n="panel.ai">AI Activity</span></h3>
+        <div id="aiPanel"></div>
+      </section>
+      <section class="panel" aria-label="Properties">
+        <h3><span data-i18n="panel.properties">Properties</span></h3>
+        <div id="properties"></div>
+      </section>
+    </aside>
+  </main>
+  <footer id="status" class="status" role="status"></footer>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+</div>
+<div id="modalRoot"></div>
+<script>
+"use strict";
+const S = { snap: null, strings: {}, localToasts: [], modal: null };
+let V = { docId: null, zoom: 4, panX: 32, panY: 32, w: 640, h: 480, cursor: null, dpr: 1 };
+let lastCanvas = null;
+let gestureActive = false;
+let panDrag = null;
+let pointerMoveAt = 0;
+let canvasTimer = null;
+let canvasScheduledAt = 0;
+let statusCursor = "";
+const token = (() => {
+  const hash = new URLSearchParams(location.hash.slice(1));
+  if (hash.get("token")) return hash.get("token");
+  return new URLSearchParams(location.search).get("token") || "";
+})();
+
+function $(id) { return document.getElementById(id); }
+function esc(v) {
+  return String(v == null ? "" : v).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function t(key, fallback) { return (S.strings && S.strings[key]) || fallback || key; }
+function fmtError(e) { return (e && (e.localized_message || e.message)) || String(e || "error"); }
+function activeDoc() { return S.snap && S.snap.document ? S.snap.document : null; }
+function docLayers(doc) { return (doc && doc.layers && doc.layers.layers) || []; }
+function timelineFrames(doc) { return (doc && doc.timeline && doc.timeline.frames) || []; }
+function timelineTags(doc) { return (doc && doc.timeline && doc.timeline.tags) || []; }
+function timelineCels(doc) { return (doc && doc.timeline && doc.timeline.cels) || []; }
+function ctx(doc) { return (doc && doc.context && doc.context.context) || {}; }
+function leaseInfo(v) {
+  if (!v) return null;
+  if (v.holder) return { kind: v.holder.kind, transaction_id: v.holder.transaction_id, label: v.holder.label, expires_at: v.holder.expires_at };
+  return v;
+}
+
+async function api(name, params = {}) {
+  const res = await fetch("/api/" + name, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Pixora-Token": token },
+    body: JSON.stringify(params || {})
+  });
+  let json;
+  try { json = await res.json(); } catch (_) { throw { code: "HTTP_" + res.status, message: "Invalid server response" }; }
+  if (!res.ok) throw (json && json.error) || { code: "HTTP_" + res.status, message: "HTTP error " + res.status };
+  if (!json.ok) throw json.error || { code: "INTERNAL_ERROR", message: "Unknown error" };
+  return json.data;
+}
+function localToast(message, tone = "error") {
+  const id = Date.now() + Math.random();
+  S.localToasts.push({ id, message, tone });
+  setTimeout(() => { S.localToasts = S.localToasts.filter(x => x.id !== id); renderToasts(); }, 5000);
+  renderToasts();
+}
+function showError(e) { localToast(fmtError(e), "error"); }
+
+async function doAction(fn, redraw = true) {
+  try { const r = await fn(); if (redraw) await refreshState(true); return r; }
+  catch (e) { showError(e); return null; }
+}
+
+function applyTheme() {
+  if (!S.snap) return;
+  const settings = S.snap.settings;
+  let theme = settings.theme;
+  if (theme === "system") theme = (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches) ? "light" : "dark";
+  document.documentElement.dataset.theme = theme;
+  document.documentElement.classList.toggle("high-contrast", !!settings.high_contrast);
+  document.documentElement.classList.toggle("reduce-motion", !!settings.reduce_motion);
+  document.documentElement.style.fontSize = (16 * (settings.ui_scale || 1)) + "px";
+  document.documentElement.lang = settings.language || "ru";
+}
+
+async function refreshState(redrawCanvas = true) {
+  const snap = await api("state", {});
+  applySnapshot(snap);
+  if (redrawCanvas) await refreshCanvas();
+}
+function applySnapshot(snap) {
+  const previousDoc = activeDoc();
+  S.snap = snap;
+  S.strings = snap.strings || {};
+  applyTheme();
+  const doc = activeDoc();
+  if (doc) {
+    if (V.docId !== doc.document_id) {
+      V.docId = doc.document_id;
+      V.zoom = doc.view.zoom || 4;
+      V.panX = doc.view.pan_x || 32;
+      V.panY = doc.view.pan_y || 32;
+      V.w = doc.view.viewport_width || 640;
+      V.h = doc.view.viewport_height || 480;
+    } else if (!gestureActive) {
+      // Keep local pan/zoom, sync when external state changed viewport defaults.
+      if (doc.view.onion_enabled !== undefined && V.onionInit !== true) V.onionInit = true;
+    }
+  } else {
+    V.docId = null;
+  }
+  applyStaticI18n();
+  renderAll();
+  if (previousDoc && doc && previousDoc.document_id === doc.document_id) {
+    const revChanged = previousDoc.info.revision !== doc.info.revision;
+    if (revChanged && !gestureActive) scheduleCanvas(10);
+  }
+}
+function applyStaticI18n() {
+  document.querySelectorAll("[data-i18n]").forEach(el => {
+    const key = el.getAttribute("data-i18n");
+    const value = t(key, el.textContent);
+    if (value) el.textContent = value;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Canvas View
+// ---------------------------------------------------------------------------
+function canvasDims() {
+  const wrap = $("canvasWrap");
+  const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+  V.dpr = dpr;
+  const w = Math.max(64, wrap.clientWidth || 640);
+  const h = Math.max(64, wrap.clientHeight || 420);
+  V.w = Math.max(64, Math.min(4096, Math.round(w * dpr)));
+  V.h = Math.max(64, Math.min(4096, Math.round(h * dpr)));
+}
+function scheduleCanvas(delay = 16) {
+  const now = Date.now();
+  if (canvasTimer && now - canvasScheduledAt < delay) return;
+  clearTimeout(canvasTimer);
+  canvasScheduledAt = now;
+  canvasTimer = setTimeout(() => { canvasTimer = null; refreshCanvas().catch(showError); }, delay);
+}
+async function refreshCanvas() {
+  const doc = activeDoc();
+  if (!doc) { $("canvasImg").removeAttribute("src"); return; }
+  canvasDims();
+  const params = {
+    document_id: doc.document_id,
+    zoom: V.zoom, pan_x: V.panX, pan_y: V.panY,
+    viewport_width: V.w, viewport_height: V.h,
+    grid_visible: doc.view.grid_visible,
+    onion_enabled: doc.view.onion_enabled,
+    staged_preview: doc.view.staged_preview,
+    current_tool: doc.view.current_tool
+  };
+  if (V.cursor) { params.cursor_x = V.cursor.x; params.cursor_y = V.cursor.y; }
+  const res = await api("canvas", params);
+  lastCanvas = res;
+  V.zoom = res.zoom; V.panX = res.pan_x; V.panY = res.pan_y;
+  const img = $("canvasImg");
+  img.src = "data:image/png;base64," + res.frame_png_base64;
+  img.style.width = Math.round(res.width / (V.dpr || 1)) + "px";
+  img.style.height = Math.round(res.height / (V.dpr || 1)) + "px";
+  renderBanner();
+  renderStatus();
+}
+function screenPoint(ev) {
+  const wrap = $("canvasWrap");
+  const rect = wrap.getBoundingClientRect();
+  const sx = (ev.clientX - rect.left) * (V.w / Math.max(1, rect.width));
+  const sy = (ev.clientY - rect.top) * (V.h / Math.max(1, rect.height));
+  return { x: sx, y: sy };
+}
+function canvasCoord(ev) {
+  const p = screenPoint(ev);
+  return { x: Math.floor((p.x - V.panX) / V.zoom), y: Math.floor((p.y - V.panY) / V.zoom) };
+}
+function modifiers(ev) { return { shift: !!ev.shiftKey, alt: !!ev.altKey, ctrl: !!ev.ctrlKey }; }
+
+$("canvasWrap").addEventListener("mousedown", async ev => {
+  const doc = activeDoc();
+  if (!doc) return;
+  ev.preventDefault();
+  $("canvasWrap").focus();
+  const p = screenPoint(ev);
+  if (ev.button === 1 || (ev.button === 0 && (ev.altKey || (doc.view.current_tool === "zoom" && ev.ctrlKey)))) {
+    panDrag = { x: p.x, y: p.y, panX: V.panX, panY: V.panY };
+    return;
+  }
+  if (ev.button !== 0) return;
+  const c = canvasCoord(ev);
+  V.cursor = c;
+  try {
+    await api("pointer/down", { document_id: doc.document_id, screen_x: p.x, screen_y: p.y, modifiers: modifiers(ev) });
+    gestureActive = true;
+    scheduleCanvas(10);
+  } catch (e) { showError(e); }
+});
+window.addEventListener("mousemove", async ev => {
+  const doc = activeDoc();
+  if (!doc) return;
+  const wrap = $("canvasWrap");
+  if (panDrag) {
+    const p = screenPoint(ev);
+    V.panX = panDrag.panX + (p.x - panDrag.x);
+    V.panY = panDrag.panY + (p.y - panDrag.y);
+    scheduleCanvas(16);
+    return;
+  }
+  const rect = wrap.getBoundingClientRect();
+  if (ev.clientX < rect.left || ev.clientX > rect.right || ev.clientY < rect.top || ev.clientY > rect.bottom) {
+    if (ev.buttons === 0) { statusCursor = ""; renderStatus(); }
+    return;
+  }
+  const c = canvasCoord(ev);
+  V.cursor = c;
+  statusCursor = c.x + ", " + c.y;
+  renderStatus();
+  if (gestureActive) {
+    const now = Date.now();
+    if (now - pointerMoveAt < 30) return;
+    pointerMoveAt = now;
+    const p = screenPoint(ev);
+    try {
+      await api("pointer/move", { document_id: doc.document_id, screen_x: p.x, screen_y: p.y, modifiers: modifiers(ev) });
+      scheduleCanvas(45);
+    } catch (e) { showError(e); gestureActive = false; }
+  } else {
+    scheduleCanvas(120);
+  }
+});
+window.addEventListener("mouseup", async ev => {
+  const doc = activeDoc();
+  if (panDrag) { panDrag = null; return; }
+  if (!gestureActive || !doc) return;
+  gestureActive = false;
+  const wrap = $("canvasWrap");
+  const rect = wrap.getBoundingClientRect();
+  const sx = (ev.clientX - rect.left) * (V.w / Math.max(1, rect.width));
+  const sy = (ev.clientY - rect.top) * (V.h / Math.max(1, rect.height));
+  try {
+    await api("pointer/up", { document_id: doc.document_id, screen_x: sx, screen_y: sy, modifiers: modifiers(ev) });
+    await refreshState(true);
+  } catch (e) { showError(e); await refreshState(true); }
+});
+$("canvasWrap").addEventListener("wheel", ev => {
+  const doc = activeDoc();
+  if (!doc) return;
+  ev.preventDefault();
+  const p = screenPoint(ev);
+  const factor = ev.deltaY < 0 ? 1.15 : 1 / 1.15;
+  const newZoom = Math.max(0.125, Math.min(64, V.zoom * factor));
+  const cx = (p.x - V.panX) / V.zoom;
+  const cy = (p.y - V.panY) / V.zoom;
+  V.zoom = newZoom;
+  V.panX = p.x - cx * newZoom;
+  V.panY = p.y - cy * newZoom;
+  scheduleCanvas(0);
+}, { passive: false });
+$("canvasWrap").addEventListener("contextmenu", ev => ev.preventDefault());
+$("canvasWrap").addEventListener("mouseleave", () => { if (!gestureActive) { statusCursor = ""; V.cursor = null; renderStatus(); } });
+window.addEventListener("resize", () => { if (activeDoc()) scheduleCanvas(80); });
+
+// ---------------------------------------------------------------------------
+// Keyboard shortcuts
+// ---------------------------------------------------------------------------
+window.addEventListener("keydown", async ev => {
+  const target = ev.target;
+  if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
+  if (S.modal) { if (ev.key === "Escape") { closeModal(); ev.preventDefault(); } return; }
+  let key = ev.key;
+  let combo = "";
+  if (ev.ctrlKey || ev.metaKey) combo += "Ctrl+";
+  if (ev.shiftKey && key.length === 1) combo += "Shift+";
+  if (key === " ") key = "Space";
+  else if (key.length === 1) key = key.toUpperCase();
+  combo += key;
+  ev.preventDefault();
+  try {
+    const res = await api("key", { key: combo });
+    if (res && res.handled) await refreshState(true);
+    else if (res && res.command === "dialog.close") closeModal();
+    else await refreshState(false);
+  } catch (e) { showError(e); }
+});
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+function renderAll() {
+  renderTabs(); renderMenuState(); renderToolbar(); renderToolOptions(); renderLayers();
+  renderPalette(); renderTimeline(); renderProperties(); renderAiPanel(); renderStart();
+  renderBanner(); renderStatus(); renderToasts(); renderModal();
+}
+function renderMenuState() {
+  const commands = (S.snap && S.snap.commands) || [];
+  const enabled = id => { const c = commands.find(x => x.id === id); return c ? !!c.enabled : false; };
+  $("btnSave").disabled = !enabled("file.save");
+  $("btnUndo").disabled = !enabled("edit.undo");
+  $("btnRedo").disabled = !enabled("edit.redo");
+  $("btnExport").disabled = !enabled("file.export");
+  $("btnUndo").title = t("action.undo") + " (Ctrl+Z)";
+}
+function renderTabs() {
+  const tabs = (S.snap && S.snap.tabs) || [];
+  const activeId = S.snap && S.snap.active_document_id;
+  $("tabs").innerHTML = tabs.map(tab => `
+    <div class="tab ${tab.document_id === activeId ? "active" : ""}" role="tab" tabindex="0"
+         data-action="tab-activate" data-doc="${esc(tab.document_id)}" aria-selected="${tab.document_id === activeId}">
+      <span>${esc(tab.title || "Untitled")}</span>
+      ${tab.modified ? '<span class="mod" title="modified">●</span>' : '<span class="muted" title="saved">✓</span>'}
+      ${tab.ai_lease ? '<span title="AI lease">🤖</span>' : ''}
+      <button class="close" data-action="tab-close" data-doc="${esc(tab.document_id)}" data-modified="${tab.modified ? 1 : 0}" aria-label="Close document">×</button>
+    </div>`).join("");
+}
+function renderToolbar() {
+  const doc = activeDoc();
+  const tools = (S.snap && S.snap.tools) || [];
+  const active = doc ? doc.view.current_tool : null;
+  $("toolbar").innerHTML = tools.map(tool => {
+    const label = t("tool." + tool, tool);
+    const short = { pencil: "✎", eraser: "⌫", eyedropper: "💧", paint_bucket: "🪣", line: "╱", rectangle: "▭", filled_rectangle: "▬", ellipse: "◯", filled_ellipse: "⬤", selection: "⬚", move: "✥", zoom: "🔍" }[tool] || "•";
+    return `<button class="tool-btn ${tool === active ? "active" : ""}" data-action="tool" data-tool="${esc(tool)}"
+      title="${esc(label)}" aria-label="${esc(label)}" aria-pressed="${tool === active}">${short}<br>${esc(label.split(" ")[0])}</button>`;
+  }).join("");
+}
+function renderToolOptions() {
+  const doc = activeDoc();
+  if (!doc) { $("toolOptions").innerHTML = ""; return; }
+  const o = doc.view.tool_options;
+  $("toolOptions").innerHTML = `
+    <div class="row"><label>${esc(t("option.size", "Size"))} <input type="number" min="1" max="64" value="${o.size}" data-change="tool-opt" data-key="size"></label>
+    <label>${esc(t("option.opacity", "Opacity"))} <input type="number" min="0" max="255" value="${o.opacity}" data-change="tool-opt" data-key="opacity"></label></div>
+    <div class="row"><label>${esc(t("option.ink", "Ink"))} <select data-change="tool-opt" data-key="ink">
+      <option value="normal" ${o.ink === "normal" ? "selected" : ""}>normal</option>
+      <option value="copy" ${o.ink === "copy" ? "selected" : ""}>copy</option></select></label>
+      <label>${esc(t("option.selection_op", "Selection op"))} <select data-change="tool-opt" data-key="selection_operation">
+      ${["replace","add","subtract","intersect"].map(v => `<option ${o.selection_operation === v ? "selected" : ""}>${v}</option>`).join("")}</select></label></div>
+    <div class="row"><label>${esc(t("option.move_mode", "Move mode"))} <select data-change="tool-opt" data-key="move_mode">
+      ${["auto","pixels","cel"].map(v => `<option ${o.move_mode === v ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+      <label><input type="checkbox" ${o.sample_merged ? "checked" : ""} data-change="tool-opt" data-key="sample_merged"> sample merged</label></div>
+    <div class="row"><label>${esc(t("option.brush_shape", "Brush shape"))} <select data-change="tool-opt" data-key="brush_shape">
+      ${["square","circle","pixel"].map(v => `<option ${o.brush_shape === v ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+      <label>Tolerance <input type="number" min="0" max="255" value="${o.tolerance}" data-change="tool-opt" data-key="tolerance"></label>
+      <label><input type="checkbox" ${o.contiguous ? "checked" : ""} data-change="tool-opt" data-key="contiguous"> contiguous</label></div>`;
+}
+function renderLayers() {
+  const doc = activeDoc();
+  if (!doc) { $("layerActions").innerHTML = ""; $("layers").innerHTML = ""; return; }
+  const layers = docLayers(doc);
+  const activeLayer = ctx(doc).active_layer_id;
+  const aiLease = leaseInfo(doc.info.lease);
+  const aiActive = !!(aiLease && aiLease.kind !== "ui");
+  $("layerActions").innerHTML = `
+    <button data-action="layer-create" data-kind="image" ${aiActive ? "disabled" : ""}>+ ${esc(t("action.add_layer", "Layer"))}</button>
+    <button data-action="layer-create" data-kind="group" ${aiActive ? "disabled" : ""}>+ ${esc(t("action.add_group", "Group"))}</button>
+    <button data-action="layer-rename" data-id="${esc(activeLayer || "")}" ${!activeLayer || aiActive ? "disabled" : ""}>✎</button>
+    <button data-action="layer-delete" ${!activeLayer || aiActive ? "disabled" : ""}>🗑</button>`;
+  if (!layers.length) { $("layers").innerHTML = `<div class="muted">${esc(t("layers.empty", "No layers"))}</div>`; return; }
+  const ordered = [...layers].sort((a, b) => (a.order || 0) - (b.order || 0));
+  const depthOf = l => { let d = 0, p = l.parent_id; let guard = 0; while (p && guard++ < 50) { const pl = layers.find(x => x.id === p); if (!pl) break; d++; p = pl.parent_id; } return d; };
+  $("layers").innerHTML = ordered.slice().reverse().map(l => {
+    const isActive = l.id === activeLayer;
+    const icon = l.kind === "group" ? "📁" : l.kind === "reference" ? "🖼" : "▤";
+    return `<div class="item ${isActive ? "active" : ""} ${aiActive ? "ai-hit" : ""}" style="margin-left:${depthOf(l) * 10}px"
+      data-action="layer-select" data-id="${esc(l.id)}" title="${esc(l.id)}">
+      <span>${icon}</span>
+      <span class="name">${esc(l.name)}</span>
+      <span class="tag">${l.opacity != null ? l.opacity : ""}</span>
+      <button class="icon-btn" data-action="layer-vis" data-id="${esc(l.id)}" data-visible="${l.visible ? 1 : 0}" title="${esc(t("layers.visibility", "Visibility"))}">${l.visible ? "👁" : "🚫"}</button>
+      <button class="icon-btn" data-action="layer-lock" data-id="${esc(l.id)}" data-locked="${l.locked ? 1 : 0}" title="${esc(t("layers.locked", "Locked"))}">${l.locked ? "🔒" : "🔓"}</button>
+    </div>`;
+  }).join("");
+}
+function renderPalette() {
+  const doc = activeDoc();
+  if (!doc) { $("palette").innerHTML = ""; return; }
+  const c = ctx(doc);
+  const fg = (c.foreground && c.foreground.hex) || "#FF3366FF";
+  const bg = (c.background && c.background.hex) || "#000000FF";
+  const pal = doc.palette;
+  const entries = (pal && pal.entries) || [];
+  const selected = S.snap.active_palette_entry;
+  $("palette").innerHTML = `
+    <div class="fg-bg">
+      <input type="color" class="big-swatch" aria-label="${esc(t("palette.fg", "FG"))}" value="${esc(fg.slice(0, 7).toLowerCase())}" data-change="palette-color" data-fg="1">
+      <input type="color" class="big-swatch" aria-label="${esc(t("palette.bg", "BG"))}" value="${esc(bg.slice(0, 7).toLowerCase())}" data-change="palette-color" data-fg="0">
+      <button data-action="palette-swap" title="${esc(t("action.swap_colors", "Swap"))}">⇄</button>
+      <span class="muted">${esc(t("palette.fg", "FG"))}: ${esc(fg)}</span>
+    </div>
+    <div class="row"><button data-action="palette-add">+ ${esc(t("action.add_color", "Add color"))}</button>
+      <button data-action="palette-remove" ${selected == null ? "disabled" : ""}>−</button></div>
+    ${pal ? `<div class="muted">${esc(pal.name || pal.palette_id)} · ${pal.entry_count} · frame ${pal.frame_index}</div>` : `<div class="muted">${esc(t("palette.empty", "No palette"))}</div>`}
+    <div class="swatches">${entries.map(e => {
+      const color = (e.color && e.color.hex) || "#00000000";
+      const isSel = selected === e.index;
+      return `<button class="swatch ${color.slice(-2) === "00" ? "transparent" : ""} ${isSel ? "active" : ""}"
+        style="background:${esc(color.slice(0, 7))}" data-action="palette-select" data-index="${e.index}"
+        title="${e.index}: ${esc(color)} ${esc(e.name || "")}"></button>`;
+    }).join("")}</div>`;
+}
+function renderTimeline() {
+  const doc = activeDoc();
+  if (!doc) { $("playback").innerHTML = ""; $("frames").innerHTML = ""; $("tags").innerHTML = ""; $("celGrid").innerHTML = ""; $("animSummary").textContent = ""; return; }
+  const frames = timelineFrames(doc);
+  const tags = timelineTags(doc);
+  const activeFrame = ctx(doc).active_frame_id;
+  const pb = (doc.playback && doc.playback.playback) || {};
+  const status = pb.status || "stopped";
+  const speed = doc.view.playback_speed || 1;
+  $("playback").innerHTML = `
+    <button data-action="playback" data-op="play" ${status === "playing" ? "disabled" : ""}>▶ ${esc(t("timeline.play", "Play"))}</button>
+    <button data-action="playback" data-op="pause" ${status !== "playing" ? "disabled" : ""}>⏸</button>
+    <button data-action="playback" data-op="stop">⏹</button>
+    <button data-action="playback" data-op="step" data-delta="-1">⏴</button>
+    <button data-action="playback" data-op="step" data-delta="1">⏵</button>
+    <label>${esc(t("timeline.speed", "Speed"))} <input type="number" step="0.25" min="0.05" max="16" value="${speed}" data-change="playback-speed"></label>
+    <label>mode <select data-change="playback-mode">${["once","loop","loop_tag","all_frames"].map(m => `<option ${doc.view.playback_mode === m ? "selected" : ""}>${m}</option>`).join("")}</select></label>
+    <label><input type="checkbox" ${doc.view.onion_enabled ? "checked" : ""} data-change="view-flag" data-key="onion_enabled"> ${esc(t("option.onion", "Onion"))}</label>
+    <span class="muted">${status} ${pb.current_frame_index != null ? "· #" + pb.current_frame_index : ""}</span>`;
+  $("animSummary").textContent = frames.length + " frames · " + frames.reduce((a, f) => a + (f.duration_ms || 0), 0) + " ms";
+  $("tags").innerHTML = tags.map(tag => `<span class="item">🏷 ${esc(tag.name)} [${tag.start_index}–${tag.end_index}] ${esc(tag.direction)} ×${tag.repeat}
+      <button class="icon-btn" data-action="tag-delete" data-id="${esc(tag.tag_id)}">×</button></span>`).join("") +
+    `<button data-action="tag-create">+ ${esc(t("action.create_tag", "Tag"))}</button>`;
+  $("frames").innerHTML = frames.map(f => `<button class="frame-chip ${f.frame_id === activeFrame ? "active" : ""}"
+      data-action="frame-select" data-id="${esc(f.frame_id)}" data-index="${f.index}" title="${f.duration_ms} ms">
+      #${f.index}<br><span class="muted">${f.duration_ms}ms</span></button>`).join("") +
+    `<span class="row"><button data-action="frame-create">+</button><button data-action="frame-duplicate">⧉</button>
+      <button data-action="frame-delete" class="danger">🗑</button>
+      <label>ms <input type="number" min="1" max="65535" style="width:64px" value="${(frames.find(f => f.frame_id === activeFrame) || {}).duration_ms || 100}" data-change="frame-duration"></label></span>`;
+  const layers = docLayers(doc);
+  const cels = timelineCels(doc);
+  const hasCel = (layerId, frameId) => cels.some(c => c.layer_id === layerId && c.frame_id === frameId);
+  if (frames.length && layers.length) {
+    $("celGrid").innerHTML = `<div style="overflow:auto"><table class="cel-grid"><thead><tr><th></th>${frames.slice(0, 32).map(f => `<th>${f.index}</th>`).join("")}</tr></thead>
+      <tbody>${layers.slice().reverse().slice(0, 20).map(l => `<tr><th>${esc(l.name)}</th>${frames.slice(0, 32).map(f => `<td class="${hasCel(l.id, f.frame_id) ? "filled" : ""}" data-action="cel-select" data-layer="${esc(l.id)}" data-frame="${esc(f.frame_id)}">${hasCel(l.id, f.frame_id) ? "●" : ""}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+  } else {
+    $("celGrid").innerHTML = "";
+  }
+}
+function renderProperties() {
+  const doc = activeDoc();
+  if (!doc) { $("properties").innerHTML = `<div class="muted">${esc(t("properties.none", "No document"))}</div>`; return; }
+  const info = doc.info;
+  const c = ctx(doc);
+  const layers = docLayers(doc);
+  const layer = layers.find(l => l.id === c.active_layer_id);
+  const frames = timelineFrames(doc);
+  const frame = frames.find(f => f.frame_id === c.active_frame_id);
+  const sel = (doc.selection && doc.selection.selection) || {};
+  const aiLease = leaseInfo(doc.info.lease);
+  const ai = !!(aiLease && aiLease.kind !== "ui");
+  let html = `<div class="row"><b>${esc(info.title || "Untitled")}</b> <span class="muted">rev ${info.revision} · ${info.color_mode} · ${info.canvas ? info.canvas.width + "×" + info.canvas.height : ""}</span></div>`;
+  if (layer) {
+    html += `<h4>${esc(t("properties.layer", "Layer"))}</h4>
+      <div class="field"><span>${esc(t("option.name", "Name"))}</span><input type="text" value="${esc(layer.name)}" ${ai ? "disabled" : ""} data-change="layer-rename" data-id="${esc(layer.id)}"></div>
+      <div class="row"><label>${esc(t("properties.opacity", "Opacity"))} <input type="number" min="0" max="255" value="${layer.opacity}" ${ai ? "disabled" : ""} data-change="layer-opacity" data-id="${esc(layer.id)}"></label>
+      <label>${esc(t("properties.blend", "Blend"))} <select ${ai ? "disabled" : ""} data-change="layer-blend" data-id="${esc(layer.id)}">${((S.snap.blend_modes) || ["normal"]).map(b => `<option ${layer.blend_mode === b ? "selected" : ""}>${b}</option>`).join("")}</select></label></div>
+      <div class="row"><label><input type="checkbox" ${layer.visible ? "checked" : ""} ${ai ? "disabled" : ""} data-change="layer-vis" data-id="${esc(layer.id)}"> visible</label>
+      <label><input type="checkbox" ${layer.locked ? "checked" : ""} ${ai ? "disabled" : ""} data-change="layer-lock" data-id="${esc(layer.id)}"> locked</label>
+      <label><input type="checkbox" ${layer.clipping ? "checked" : ""} ${ai ? "disabled" : ""} data-change="layer-prop" data-key="clipping" data-id="${esc(layer.id)}"> clipping</label></div>`;
+  }
+  if (frame) {
+    html += `<h4>${esc(t("properties.frame", "Frame"))} #${frame.index} <span class="muted">${esc(frame.frame_id)}</span></h4>
+      <div class="row"><label>${esc(t("properties.duration", "Duration ms"))} <input type="number" min="1" max="65535" value="${frame.duration_ms}" ${ai ? "disabled" : ""} data-change="frame-duration"></label></div>`;
+  }
+  html += `<h4>${esc(t("properties.selection", "Selection"))}</h4>
+    <div class="row"><span class="muted">${sel.non_empty ? "bounds: " + JSON.stringify(sel.bounds) : "empty"}</span></div>
+    <div class="row"><button data-action="sel-clear" ${ai ? "disabled" : ""}>${esc(t("action.clear_selection", "Clear"))}</button>
+      <button data-action="sel-invert" ${ai ? "disabled" : ""}>${esc(t("action.invert_selection", "Invert"))}</button>
+      <button data-action="sel-delete" class="danger" ${!sel.non_empty || ai ? "disabled" : ""}>${esc(t("action.delete_selection", "Delete content"))}</button></div>`;
+  $("properties").innerHTML = html;
+}
+function renderAiPanel() {
+  const doc = activeDoc();
+  const ai = (S.snap && S.snap.ai) || { tasks: [], recent_actions: [], errors: [] };
+  const lease = leaseInfo(ai.lease);
+  let html = "";
+  if (lease) {
+    const label = lease.label || "(no label)";
+    const agent = lease.agent || lease.display_name || "";
+    html += `<div class="task"><b>${esc(t("ai.lease_banner", "AI editing"))}</b><br>${esc(label)} ${agent ? "· " + esc(agent) : ""}<br>
+      <span class="muted">${esc(lease.kind || lease.holder_kind || "")} · ${esc(lease.transaction_id || "")}</span><br>
+      <button data-action="ai-takeover" class="danger">${esc(t("action.takeover", "Take over"))}</button>
+      <button data-action="ai-staged">${esc(t("ai.staged", "Staged preview"))}</button></div>`;
+  } else {
+    html += `<div class="muted">${esc(t("ai.idle", "No active AI transactions or tasks."))}</div>`;
+    if (ai.last_staged_operation) html += `<div class="muted">${esc(ai.last_staged_operation)} · ${esc(ai.staged_operation_count || 0)} staged op(s)</div>`;
+  }
+  if (ai.tasks && ai.tasks.length) {
+    html += `<h4>${esc(t("ai.tasks", "Tasks"))}</h4>` + ai.tasks.map(task => `<div class="task">
+      <b>${esc(task.kind)}</b> ${esc(task.status)} ${task.label ? "· " + esc(task.label) : ""}
+      ${task.cancellable ? `<button data-action="task-cancel" data-id="${esc(task.task_id)}">${esc(t("action.stop_task", "Stop"))}</button>` : ""}
+      ${task.result ? `<details><summary>result</summary><pre style="white-space:pre-wrap;font-size:.7rem">${esc(JSON.stringify(task.result).slice(0, 1200))}</pre></details>` : ""}
+      ${task.error ? `<div class="muted">${esc(task.error.code || "")}: ${esc(task.error.message || "")}</div>` : ""}</div>`).join("");
+  }
+  if (ai.recent_actions && ai.recent_actions.length) {
+    html += `<h4>${esc(t("ai.recent", "Recent AI actions"))}</h4>` + ai.recent_actions.slice(0, 8).map((entry, i) => `<div class="task">
+      ${esc(entry.label || entry.id)} <span class="muted">rev ${entry.revision_after} · ${esc(entry.origin && entry.origin.agent ? entry.origin.agent : "")}</span>
+      ${i === 0 && entry.current ? `<button data-action="ai-undo">${esc(t("action.undo_ai", "Undo"))}</button>` : ""}</div>`).join("");
+  }
+  if (ai.errors && ai.errors.length) {
+    html += `<h4>Errors</h4>` + ai.errors.slice(-4).map(e => `<div class="task">${esc(e.type)} ${esc(e.data && e.data.code ? e.data.code : "")}</div>`).join("");
+  }
+  $("aiPanel").innerHTML = html;
+}
+function renderBanner() {
+  const banner = $("aiBanner");
+  const doc = activeDoc();
+  const lease = leaseInfo(doc && doc.info && doc.info.lease);
+  if (!lease) { banner.classList.add("hidden"); banner.innerHTML = ""; return; }
+  banner.classList.remove("hidden");
+  banner.innerHTML = `<b>${esc(t("ai.lease_banner", "AI editing"))}</b>
+    <span>${esc(lease.label || "")}</span>
+    <span class="muted">${esc(lease.kind || lease.holder_kind || "")} ${esc(lease.transaction_id || "")}</span>
+    <span class="spacer"></span>
+    <button data-action="ai-takeover" class="danger">${esc(t("action.takeover", "Take over"))}</button>
+    <button data-action="ai-staged">${esc(t("ai.staged", "Staged preview"))}</button>`;
+}
+function renderStart() {
+  const start = $("startScreen");
+  const doc = activeDoc();
+  $("canvasWrap").classList.toggle("hidden", !doc);
+  if (doc) { start.classList.add("hidden"); return; }
+  start.classList.remove("hidden");
+  const roots = (S.snap.settings && S.snap.settings.workspace_roots) || [];
+  start.innerHTML = `<h2>◆ Pixora</h2><p class="muted">${esc(t("start.create_hint", "Create a document or open a file."))}</p>
+    <div class="row"><button class="primary" data-action="dialog-new">${esc(t("action.new", "New"))}</button>
+    <button data-action="dialog-open">${esc(t("action.open", "Open"))}</button>
+    <button data-action="dialog-settings">${esc(t("action.settings", "Settings"))}</button></div>
+    ${roots.length === 0 ? `<p class="muted">${esc(t("start.no_roots", "No workspace root configured."))}</p>` : `<p class="muted">Roots: ${roots.map(r => esc(r.display_name)).join(", ")}</p>`}`;
+}
+function renderStatus() {
+  const doc = activeDoc();
+  let html = "";
+  if (!doc) {
+    html = `<span>${esc(t("status.no_document", "No document open"))}</span>`;
+  } else {
+    const c = ctx(doc);
+    const layers = docLayers(doc);
+    const layer = layers.find(l => l.id === c.active_layer_id);
+    const frames = timelineFrames(doc);
+    const frame = frames.find(f => f.frame_id === c.active_frame_id);
+    const lease = leaseInfo(doc.info.lease);
+    const leaseText = lease ? (lease.kind === "ui" ? t("status.lease_gesture", "UI gesture") : t("status.lease_ai", "AI editing")) : t("status.lease_free", "Free");
+    const tasks = (S.snap.ai && S.snap.ai.tasks) || [];
+    const activeTasks = tasks.filter(x => x.status === "running" || x.status === "queued").length;
+    html = `<span>${esc(t("status.cursor", "Cursor"))}: <b>${statusCursor || "—"}</b></span>
+      <span>${esc(t("status.zoom", "Zoom"))}: <b>${Math.round((lastCanvas ? lastCanvas.zoom : V.zoom) * 100)}%</b></span>
+      <span>${esc(t("status.layer", "Layer"))}: <b>${esc(layer ? layer.name : "—")}</b></span>
+      <span>${esc(t("status.frame", "Frame"))}: <b>${frame ? "#" + frame.index : "—"}</b></span>
+      <span>${esc(t("status.revision", "Revision"))}: <b>${doc.info.revision}</b> ${doc.info.saved && doc.info.saved.is_modified ? "● " + esc(t("status.modified", "Modified")) : "✓ " + esc(t("status.saved", "Saved"))}</span>
+      <span>${esc(t("status.lease", "Lease"))}: <b>${esc(leaseText)}</b></span>
+      <span>${esc(t("status.tasks", "Tasks"))}: <b>${activeTasks}/${tasks.length}</b></span>
+      <span class="muted">${esc(doc.document_id)}${lastCanvas ? " · tiles " + (lastCanvas.cache ? lastCanvas.cache.tiles : 0) : ""}</span>`;
+  }
+  $("status").innerHTML = html;
+}
+function renderToasts() {
+  const server = (S.snap && S.snap.toasts) || [];
+  const all = server.slice(-4).map(x => ({ id: "s" + x.id, message: x.message, tone: x.tone || "info", serverId: x.id }))
+    .concat(S.localToasts.slice(-4));
+  $("toasts").innerHTML = all.map(x => `<div class="toast ${esc(x.tone)}" role="alert">${esc(x.message)}
+    <button class="icon-btn" data-action="toast-dismiss" data-id="${x.id}" data-server="${x.serverId != null ? x.serverId : ""}">×</button></div>`).join("");
+}
+
+// ---------------------------------------------------------------------------
+// Modal dialogs
+// ---------------------------------------------------------------------------
+function openModal(kind, title, bodyHtml, onSubmit, submitLabel, wide = false) {
+  S.modal = { kind, title, bodyHtml, onSubmit, submitLabel, wide };
+  renderModal();
+  const first = document.querySelector("#modalRoot input, #modalRoot select, #modalRoot button.primary");
+  if (first) first.focus();
+}
+function closeModal() { S.modal = null; renderModal(); }
+function renderModal() {
+  const root = $("modalRoot");
+  if (!S.modal) { root.innerHTML = ""; return; }
+  const m = S.modal;
+  root.innerHTML = `<div class="modal-backdrop" data-modal-backdrop="1">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="${esc(m.title)}">
+      <h2>${esc(m.title)}</h2>
+      <form id="modalForm" autocomplete="off">
+        ${m.bodyHtml || ""}
+        <div class="actions">
+          <button type="button" data-modal-cancel="1">${esc(t("action.cancel", "Cancel"))}</button>
+          ${m.onSubmit ? `<button type="submit" class="primary">${esc(m.submitLabel || t("action.confirm", "Confirm"))}</button>` : ""}
+        </div>
+      </form>
+    </div></div>`;
+  const form = $("modalForm");
+  if (form) form.onsubmit = async ev => {
+    ev.preventDefault();
+    const data = {};
+    for (const el of form.querySelectorAll("[name]")) {
+      if (el.type === "checkbox") data[el.name] = el.checked;
+      else if (el.type === "number") data[el.name] = el.value === "" ? null : Number(el.value);
+      else if (el.type === "radio") { if (el.checked) data[el.name] = el.value; }
+      else data[el.name] = el.value;
+    }
+    if (S.modal && S.modal.onSubmit) {
+      try { await S.modal.onSubmit(data); } catch (e) { showError(e); }
+    }
+  };
+  root.querySelector("[data-modal-cancel]").onclick = closeModal;
+  const backdrop = root.querySelector("[data-modal-backdrop]");
+  backdrop.addEventListener("mousedown", ev => { if (ev.target === backdrop) closeModal(); });
+}
+function confirmDialog(title, message, onConfirm) {
+  openModal("confirm", title, `<p>${esc(message)}</p>`, async () => { closeModal(); await onConfirm(); }, t("action.confirm", "Confirm"));
+}
+function toastPromise(promise) { return promise.catch(e => { showError(e); return null; }); }
+
+// Dialog openers
+function dialogNew() {
+  openModal("new_document", t("panel.new_document", "New document"), `
+    <label class="field"><span>${esc(t("option.width", "Width"))}</span><input name="width" type="number" min="1" max="4096" value="64" required></label>
+    <label class="field"><span>${esc(t("option.height", "Height"))}</span><input name="height" type="number" min="1" max="4096" value="64" required></label>
+    <label class="field"><span>${esc(t("option.color_mode", "Color mode"))}</span><select name="color_mode"><option value="rgba">rgba</option><option value="indexed">indexed</option><option value="grayscale">grayscale</option></select></label>
+    <label class="field"><span>${esc(t("option.name", "Name"))}</span><input name="name" type="text" maxlength="256" value="Untitled"></label>`,
+    async d => {
+      await api("document/new", { width: d.width, height: d.height, color_mode: d.color_mode, name: d.name, background: "transparent" });
+      closeModal(); await refreshState(true);
+    }, t("action.new", "Create"));
+}
+async function dialogOpen(subdir = "", rootId = null) {
+  let roots = (S.snap.settings && S.snap.settings.workspace_roots) || [];
+  let files = { entries: [], root_id: rootId, subdir };
+  if (roots.length) {
+    try { files = await api("roots/files", { root_id: rootId || roots[0].root_id, subdir }); } catch (e) { showError(e); }
+  }
+  const body = `
+    <div class="field"><span>${esc(t("panel.files", "Workspace files"))}</span>
+      <div class="row">${roots.map(r => `<button type="button" data-root="${esc(r.root_id)}" class="${files.root_id === r.root_id ? "active" : ""}">${esc(r.display_name)}</button>`).join("")}</div>
+    </div>
+    <div class="field"><span>${esc(t("option.root_path", "Workspace root path"))}</span>
+      <div class="row"><input type="text" id="newRootPath" placeholder="C:\\path\\to\\workspace"><button type="button" id="btnAddRoot">${esc(t("action.add", "Add root"))}</button></div></div>
+    <div class="list" style="max-height:300px">${files.subdir ? `<div class="item"><button type="button" class="icon-btn" id="goUp">⬆ ..</button><span class="muted">${esc(files.subdir)}</span></div>` : ""}
+      ${files.entries.length ? files.entries.map(en => `<div class="item"><button type="button" style="flex:1;text-align:left" data-file="${esc(en.path)}" data-dir="${en.is_dir ? 1 : 0}">${en.is_dir ? "📁" : "📄"} ${esc(en.name)}</button><span class="tag">${en.is_dir ? "" : en.size + " B"}</span></div>`).join("") : `<div class="muted">${roots.length ? esc(t("files.empty", "Empty")) : esc(t("start.no_roots", "No workspace root configured."))}</div>`}
+    </div>`;
+  openModal("open_file", t("panel.open_document", "Open document"), body, null, null, true);
+  const root = $("modalRoot");
+  const reload = async () => { closeModal(); await dialogOpen(files.subdir, files.root_id); };
+  root.querySelectorAll("[data-root]").forEach(btn => btn.onclick = async () => { closeModal(); await dialogOpen("", btn.dataset.root); });
+  const addBtn = root.querySelector("#btnAddRoot");
+  if (addBtn) addBtn.onclick = async () => {
+    const path = root.querySelector("#newRootPath").value;
+    if (!path) return;
+    try { await api("roots/add", { path, writable: true }); await refreshState(false); await dialogOpen("", null); }
+    catch (e) { showError(e); }
+  };
+  const goUp = root.querySelector("#goUp");
+  if (goUp) goUp.onclick = async () => { const parts = files.subdir.split("/").filter(Boolean); parts.pop(); const up = parts.join("/"); closeModal(); await dialogOpen(up, files.root_id); };
+  root.querySelectorAll("[data-file]").forEach(btn => btn.onclick = async () => {
+    const path = btn.dataset.file;
+    if (btn.dataset.dir === "1") { closeModal(); await dialogOpen(path, files.root_id); return; }
+    try {
+      await api("document/open", { path, root_id: files.root_id || undefined });
+      closeModal(); await refreshState(true);
+    } catch (e) { showError(e); }
+  });
+}
+function dialogSaveAs() {
+  const doc = activeDoc(); if (!doc) return;
+  openModal("save_as", t("panel.save_as", "Save as"), `
+    <label class="field"><span>${esc(t("option.path", "Relative path"))}</span><input name="path" type="text" value="${esc((doc.info.source_path || "hero.pixora"))}" required></label>
+    <label class="field"><span><input name="overwrite" type="checkbox"> ${esc(t("option.overwrite", "Overwrite"))}</span></label>`,
+    async d => {
+      try {
+        await api("document/save", { document_id: doc.document_id, path: d.path, overwrite: !!d.overwrite });
+        closeModal(); await refreshState(true);
+      } catch (e) {
+        if (e.code === "FILE_EXISTS") {
+          closeModal();
+          confirmDialog(t("panel.confirm", "Confirmation"), t("dialog.confirm_overwrite", "The file already exists. Overwrite it?"), async () => {
+            await doAction(() => api("document/save", { document_id: doc.document_id, path: d.path, overwrite: true }));
+          });
+        } else showError(e);
+      }
+    }, t("action.save", "Save"));
+}
+function exportDialog() {
+  const doc = activeDoc(); if (!doc) return;
+  const body = `
+    <label class="field"><span>${esc(t("option.format", "Format"))}</span><select name="format">
+      <option value="png">PNG</option><option value="gif">GIF</option><option value="spritesheet">Sprite Sheet + JSON</option>
+      <option value="json_metadata">JSON Metadata</option><option value="ase">ASE/ASEPRITE</option></select></label>
+    <label class="field"><span>${esc(t("option.path", "Relative path (empty = artifact)"))}</span><input name="path" type="text" placeholder="exports/hero.png"></label>
+    <div class="row"><label><input name="overwrite" type="checkbox"> ${esc(t("option.overwrite", "Overwrite"))}</label>
+      <label>${esc(t("option.scale", "Scale"))} <input name="scale" type="number" min="1" max="16" value="1"></label>
+      <label>${esc(t("option.sheet_type", "Sheet type"))} <select name="sheet_type">${["horizontal","vertical","rows","columns","packed"].map(s => `<option>${s}</option>`).join("")}</select></label></div>
+    <div class="row"><label>${esc(t("option.columns", "Columns"))} <input name="columns" type="number" min="1" max="4096" value="4"></label>
+      <label>${esc(t("option.shape_padding", "Shape padding"))} <input name="shape_padding" type="number" min="0" max="1024" value="0"></label>
+      <label>${esc(t("option.data_format", "JSON layout"))} <select name="data_format"><option value="hash">hash</option><option value="array">array</option></select></label></div>
+    <div class="row"><label>${esc(t("option.loop", "Loop"))} <input name="loop" type="number" min="0" max="65535" value="0"></label>
+      <label>max colors <input name="max_colors" type="number" min="2" max="256" value="256"></label>
+      <label>${esc(t("option.pretty", "Pretty JSON"))} <input name="pretty" type="checkbox" checked></label>
+      <label>${esc(t("option.include_cels", "Include cels"))} <input name="include_cels" type="checkbox" checked></label></div>
+    <div class="row"><button type="button" id="btnExportPreview">${esc(t("action.preview", "Preview"))}</button><span id="exportPreviewInfo" class="muted"></span></div>
+    <div id="exportPreview"></div>`;
+  openModal("export", t("panel.export", "Export"), body, async d => {
+    const params = {};
+    if (d.path) params.path = d.path;
+    if (d.overwrite) params.overwrite = true;
+    if (d.format === "png" || d.format === "gif" || d.format === "spritesheet") {
+      if (d.scale && d.scale !== 1) params.scale = d.scale;
+    }
+    if (d.format === "gif") { params.loop = d.loop; params.max_colors = d.max_colors; params.palette = "auto"; params.background = "transparent"; }
+    if (d.format === "spritesheet") {
+      params.type = d.sheet_type; params.columns = d.columns; params.shape_padding = d.shape_padding; params.data_format = d.data_format;
+    }
+    if (d.format === "json_metadata") { params.pretty = !!d.pretty; params.include_cels = !!d.include_cels; }
+    if (d.format === "ase") { params.compression_level = 6; }
+    try {
+      const res = await api("document/export", { document_id: doc.document_id, format: d.format, params });
+      const out = res.output || res.outputs || {};
+      const where = out.path || (out.artifact_id ? "artifact " + out.artifact_id : JSON.stringify(out).slice(0, 160));
+      closeModal();
+      S.localToasts.push({ id: Date.now(), message: "Exported: " + where, tone: "success" });
+      await refreshState(false);
+    } catch (e) {
+      if (e.code === "FILE_EXISTS") {
+        closeModal();
+        confirmDialog(t("panel.confirm", "Confirmation"), t("dialog.confirm_export_overwrite", "The target file already exists. Overwrite it?"), async () => {
+          params.overwrite = true;
+          await doAction(async () => { await api("document/export", { document_id: doc.document_id, format: d.format, params }); });
+        });
+      } else showError(e);
+    }
+  }, t("action.export_run", "Export"), true);
+  const btn = $("modalRoot").querySelector("#btnExportPreview");
+  if (btn) btn.onclick = async () => {
+    const form = $("modalForm");
+    const format = form.elements.format.value;
+    const params = format === "spritesheet" ? { target: "spritesheet", sheet: { type: form.elements.sheet_type.value, columns: Number(form.elements.columns.value), shape_padding: Number(form.elements.shape_padding.value) } }
+      : { target: "frame", scale: Math.min(4, Number(form.elements.scale.value) || 1) };
+    try {
+      const res = await api("document/export_preview", { document_id: doc.document_id, params });
+      $("exportPreview").innerHTML = `<img class="preview-img" src="data:image/png;base64,${res.preview_png_base64}" alt="Export preview">`;
+      $("exportPreviewInfo").textContent = `${res.data.width}×${res.data.height}`;
+    } catch (e) { showError(e); }
+  };
+}
+function settingsDialog() {
+  const st = S.snap.settings;
+  const roots = st.workspace_roots || [];
+  const body = `
+    <label class="field"><span>${esc(t("option.theme", "Theme"))}</span><select name="theme">${(S.snap.themes || ["dark","light","system"]).map(v => `<option ${st.theme === v ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+    <label class="field"><span>${esc(t("option.language", "Language"))}</span><select name="language">${(S.snap.languages || ["ru","en"]).map(v => `<option ${st.language === v ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+    <div class="row"><label>${esc(t("option.ui_scale", "UI scale"))} <input name="ui_scale" type="number" min="0.75" max="2" step="0.05" value="${st.ui_scale}"></label>
+      <label><input name="high_contrast" type="checkbox" ${st.high_contrast ? "checked" : ""}> ${esc(t("option.high_contrast", "High contrast"))}</label>
+      <label><input name="reduce_motion" type="checkbox" ${st.reduce_motion ? "checked" : ""}> ${esc(t("option.reduce_motion", "Reduce motion"))}</label></div>
+    <div class="row"><label><input name="show_grid" type="checkbox" ${st.show_grid ? "checked" : ""}> ${esc(t("option.grid", "Grid"))}</label>
+      <label><input name="onion_enabled" type="checkbox" ${st.onion_enabled ? "checked" : ""}> ${esc(t("option.onion", "Onion"))}</label>
+      <label>${esc(t("option.onion_prev", "Prev"))} <input name="onion_prev_frames" type="number" min="0" max="8" value="${st.onion_prev_frames}"></label>
+      <label>${esc(t("option.onion_next", "Next"))} <input name="onion_next_frames" type="number" min="0" max="8" value="${st.onion_next_frames}"></label></div>
+    <div class="row"><label>Onion type <select name="onion_type">${["merge","red_blue_tint"].map(v => `<option ${st.onion_type === v ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+      <label>Onion position <select name="onion_position">${["behind","in_front"].map(v => `<option ${st.onion_position === v ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+      <label><input name="confirmation_dialogs" type="checkbox" ${st.confirmation_dialogs ? "checked" : ""}> ${esc(t("panel.confirm", "Confirmation"))}</label></div>
+    <div class="row"><label>${esc(t("option.root_path", "Workspace root path"))} <input type="text" id="settingsRootPath" placeholder="C:\\path"></label>
+      <label><input type="checkbox" id="settingsRootWritable" checked> ${esc(t("option.writable", "Writable"))}</label>
+      <button type="button" id="btnSettingsAddRoot">${esc(t("action.add", "Add"))}</button></div>
+    <div class="list">${roots.map(r => `<div class="item"><span class="name">${esc(r.display_name)} · ${esc(r.path)}</span>
+      <span class="tag">${r.writable ? esc(t("root.primary", "Writable")) : esc(t("root.readonly", "Read-only"))}</span>
+      <button type="button" class="icon-btn" data-remove-root="${esc(r.root_id)}">×</button></div>`).join("")}</div>
+    <div class="field"><span>MCP profile / confirmation policy: ${esc(st.mcp_profile)} · ${esc(st.mcp_confirmation_policy)}</span></div>
+    <div class="field"><span>${S.snap.mcp_attach && S.snap.mcp_attach.enabled ? "Attached AppHost: " + esc(S.snap.mcp_attach.instance_id) + " · " + esc(S.snap.mcp_attach.attach_command) + " · " + esc(S.snap.mcp_attach.endpoint) : "Attached AppHost: disabled"}</span></div>
+    <div class="field"><span class="muted">${esc(t("shortcut.hint", "Shortcuts"))}</span></div>`;
+  openModal("settings", t("panel.settings", "Settings"), body, async d => {
+    await api("settings/update", {
+      theme: d.theme, language: d.language, ui_scale: d.ui_scale,
+      high_contrast: !!d.high_contrast, reduce_motion: !!d.reduce_motion, show_grid: !!d.show_grid,
+      onion_enabled: !!d.onion_enabled, onion_prev_frames: d.onion_prev_frames, onion_next_frames: d.onion_next_frames,
+      onion_type: d.onion_type, onion_position: d.onion_position, confirmation_dialogs: !!d.confirmation_dialogs
+    });
+    closeModal(); await refreshState(true);
+  }, t("action.apply", "Apply"), true);
+  const root = $("modalRoot");
+  const addBtn = root.querySelector("#btnSettingsAddRoot");
+  if (addBtn) addBtn.onclick = async () => {
+    const path = root.querySelector("#settingsRootPath").value;
+    if (!path) return;
+    try { await api("roots/add", { path, writable: root.querySelector("#settingsRootWritable").checked }); await refreshState(false); closeModal(); settingsDialog(); }
+    catch (e) { showError(e); }
+  };
+  root.querySelectorAll("[data-remove-root]").forEach(btn => btn.onclick = async () => {
+    try { await api("roots/remove", { root_id: btn.dataset.removeRoot }); await refreshState(false); closeModal(); settingsDialog(); }
+    catch (e) { showError(e); }
+  });
+}
+async function recoveryDialog() {
+  let entries = [];
+  try { const res = await api("recovery/list", {}); entries = res.entries || []; } catch (e) { showError(e); }
+  const body = entries.length
+    ? `<div class="list">${entries.map(en => `<div class="item"><span class="name">${esc(en.title || "Untitled")} · rev ${en.revision} · ${en.bytes} B ${en.source_path ? "· " + esc(en.source_path) : ""}</span>
+        <button type="button" data-recovery-restore="${esc(en.entry_id)}">${esc(t("action.restore", "Restore"))}</button>
+        <button type="button" class="danger" data-recovery-discard="${esc(en.entry_id)}">${esc(t("action.discard", "Discard"))}</button></div>`).join("")}</div>`
+    : `<p>${esc(t("dialog.recovery_empty", "Recovery journal is empty: nothing to restore."))}</p>`;
+  openModal("recovery", t("dialog.recovery_title", "Recovery"), body, null, null, true);
+  const root = $("modalRoot");
+  root.querySelectorAll("[data-recovery-restore]").forEach(btn => btn.onclick = async () => {
+    try { await api("recovery/restore", { entry_id: btn.dataset.recoveryRestore }); closeModal(); await refreshState(true); }
+    catch (e) { showError(e); }
+  });
+  root.querySelectorAll("[data-recovery-discard]").forEach(btn => btn.onclick = async () => {
+    try { await api("recovery/discard", { entry_id: btn.dataset.recoveryDiscard }); closeModal(); await recoveryDialog(); await refreshState(false); }
+    catch (e) { showError(e); }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Click / change delegation
+// ---------------------------------------------------------------------------
+document.addEventListener("click", async ev => {
+  const target = ev.target.closest("[data-action]");
+  if (!target) return;
+  const action = target.dataset.action;
+  if (action === "tab-close") { ev.stopPropagation(); }
+  try {
+    switch (action) {
+      case "tab-activate": await doAction(() => api("document/activate", { document_id: target.dataset.doc })); break;
+      case "tab-close": {
+        const docId = target.dataset.doc;
+        if (target.dataset.modified === "1") {
+          confirmDialog(t("panel.confirm", "Confirmation"), t("dialog.confirm_close_discard", "Close document and discard unsaved changes?"), async () => {
+            await doAction(() => api("document/close", { document_id: docId, discard: true }));
+          });
+        } else await doAction(() => api("document/close", { document_id: docId }));
+        break;
+      }
+      case "dialog-new": dialogNew(); break;
+      case "dialog-open": await dialogOpen(); break;
+      case "dialog-save-as": dialogSaveAs(); break;
+      case "dialog-export": exportDialog(); break;
+      case "dialog-settings": settingsDialog(); break;
+      case "dialog-recovery": recoveryDialog(); break;
+      case "cmd": {
+        const res = await api("command", { command: target.dataset.cmd, args: {} });
+        await refreshState(true);
+        if (res && res.kind) { /* dialog opened descriptor */ }
+        await refreshState(false);
+        if (target.dataset.cmd === "file.new") dialogNew();
+        if (target.dataset.cmd === "file.open") await dialogOpen();
+        if (target.dataset.cmd === "file.save_as") dialogSaveAs();
+        if (target.dataset.cmd === "file.export") exportDialog();
+        if (target.dataset.cmd === "file.settings") settingsDialog();
+        if (target.dataset.cmd === "selection.delete_content") await handleSelectionDelete();
+        break;
+      }
+      case "tool": await doAction(() => api("tool/select", { tool: target.dataset.tool }), false); await refreshState(true); break;
+      case "layer-select": await doAction(() => api("layer/select", { document_id: activeDoc().document_id, layer_id: target.dataset.id }), false); await refreshState(true); break;
+      case "layer-create": {
+        const kind = target.dataset.kind || "image";
+        await doAction(() => api("layer/create", { document_id: activeDoc().document_id, kind, name: kind === "group" ? "Group" : undefined }));
+        break;
+      }
+      case "layer-rename": {
+        if (!target.dataset.id) break;
+        openModal("rename_layer", t("action.rename", "Rename layer"), `<label class="field"><span>${esc(t("option.name", "Name"))}</span><input name="name" type="text" maxlength="128" required></label>`, async d => {
+          await api("layer/rename", { document_id: activeDoc().document_id, layer_id: target.dataset.id, name: d.name });
+          closeModal(); await refreshState(true);
+        }, t("action.rename", "Rename"));
+        break;
+      }
+      case "layer-delete": {
+        const layerId = ctx(activeDoc()).active_layer_id; if (!layerId) break;
+        confirmDialog(t("panel.confirm", "Confirmation"), t("dialog.confirm_delete_layer", "Delete layer?"), async () => {
+          await doAction(() => api("layer/delete", { document_id: activeDoc().document_id, layer_id: layerId, confirm: true }));
+        });
+        break;
+      }
+      case "layer-vis": await doAction(() => api("layer/visibility", { document_id: activeDoc().document_id, layer_id: target.dataset.id, visible: target.dataset.visible !== "1" })); break;
+      case "layer-lock": await doAction(() => api("layer/properties", { document_id: activeDoc().document_id, layer_id: target.dataset.id, patch: { locked: target.dataset.locked !== "1" } })); break;
+      case "palette-swap": await doAction(() => api("palette/swap", { document_id: activeDoc().document_id })); break;
+      case "palette-select": {
+        const index = Number(target.dataset.index);
+        await doAction(() => api("palette/select", { document_id: activeDoc().document_id, index, foreground: !ev.shiftKey }), false);
+        await refreshState(true);
+        break;
+      }
+      case "palette-add": {
+        const fg = ctx(activeDoc()).foreground; const hex = (fg && fg.hex) || "#FF3366FF";
+        await doAction(() => api("palette/add", { document_id: activeDoc().document_id, hex }));
+        break;
+      }
+      case "palette-remove": {
+        const idx = S.snap.active_palette_entry; if (idx == null) break;
+        confirmDialog(t("panel.confirm", "Confirmation"), t("dialog.confirm_remove_color", "Remove palette color?"), async () => {
+          await doAction(() => api("palette/remove", { document_id: activeDoc().document_id, index: idx, confirm: true }));
+        });
+        break;
+      }
+      case "frame-select": await doAction(() => api("frame/select", { document_id: activeDoc().document_id, frame_id: target.dataset.id }), false); await refreshState(true); break;
+      case "cel-select": await doAction(async () => { await api("frame/select", { document_id: activeDoc().document_id, frame_id: target.dataset.frame }); await api("layer/select", { document_id: activeDoc().document_id, layer_id: target.dataset.layer }); }, false); await refreshState(true); break;
+      case "frame-create": await doAction(() => api("frame/create", { document_id: activeDoc().document_id })); break;
+      case "frame-duplicate": {
+        const doc = activeDoc(); const fid = ctx(doc).active_frame_id;
+        await doAction(() => api("frame/duplicate", { document_id: doc.document_id, source_frame: fid ? { frame_id: fid } : {}, mode: "auto" }));
+        break;
+      }
+      case "frame-delete": {
+        const doc = activeDoc(); const fid = ctx(doc).active_frame_id; if (!fid) break;
+        confirmDialog(t("panel.confirm", "Confirmation"), t("dialog.confirm_delete_frame", "Delete frame?"), async () => {
+          await doAction(() => api("frame/delete", { document_id: doc.document_id, frame_id: fid, confirm: true }));
+        });
+        break;
+      }
+      case "tag-create": {
+        const doc = activeDoc(); const frames = timelineFrames(doc); const fid = ctx(doc).active_frame_id;
+        const idx = Math.max(0, frames.findIndex(f => f.frame_id === fid));
+        openModal("create_tag", t("action.create_tag", "Create tag"), `
+          <label class="field"><span>${esc(t("option.name", "Name"))}</span><input name="name" type="text" maxlength="64" value="tag" required></label>
+          <div class="row"><label>${esc(t("properties.start", "Start"))} <input name="start" type="number" min="0" max="${Math.max(0, frames.length - 1)}" value="${idx}"></label>
+          <label>${esc(t("properties.end", "End"))} <input name="end" type="number" min="0" max="${Math.max(0, frames.length - 1)}" value="${idx}"></label>
+          <label>${esc(t("properties.direction", "Direction"))} <select name="direction">${["forward","reverse","ping_pong","ping_pong_reverse"].map(v => `<option>${v}</option>`).join("")}</select></label>
+          <label>${esc(t("properties.repeat", "Repeat"))} <input name="repeat" type="number" min="0" max="65535" value="0"></label></div>`,
+          async d => { await api("tag/create", { document_id: doc.document_id, name: d.name, start_frame_index: d.start, end_frame_index: d.end, direction: d.direction, repeat: d.repeat, color: "#4A90E2" }); closeModal(); await refreshState(true); }, t("action.create_tag", "Create"));
+        break;
+      }
+      case "tag-delete": await doAction(() => api("tag/delete", { document_id: activeDoc().document_id, tag_id: target.dataset.id })); break;
+      case "playback": {
+        const op = target.dataset.op; const doc = activeDoc();
+        if (op === "play") await doAction(() => api("playback/play", { document_id: doc.document_id }));
+        else if (op === "pause") await doAction(() => api("playback/pause", { document_id: doc.document_id }));
+        else if (op === "stop") await doAction(() => api("playback/stop", { document_id: doc.document_id }));
+        else if (op === "step") await doAction(() => api("playback/step", { document_id: doc.document_id, delta: Number(target.dataset.delta) }));
+        break;
+      }
+      case "sel-clear": await doAction(() => api("selection/clear", { document_id: activeDoc().document_id })); break;
+      case "sel-invert": await doAction(() => api("selection/invert", { document_id: activeDoc().document_id })); break;
+      case "sel-delete": await handleSelectionDelete(); break;
+      case "ai-takeover": confirmDialog(t("panel.confirm", "Confirmation"), t("ai.takeover_confirm", "Take over?"), async () => { await doAction(() => api("ai/takeover", { document_id: activeDoc().document_id })); }); break;
+      case "ai-staged": {
+        try {
+          const res = await api("ai/staged_preview", { document_id: activeDoc().document_id });
+          openModal("staged", t("ai.staged", "AI staged preview"), `<p class="muted">${esc(t("ai.staged", "AI staged preview"))} · ${esc(res.transaction_id)}</p><img class="preview-img" src="data:image/png;base64,${res.preview_png_base64}" alt="AI staged preview">`, null, null, true);
+        } catch (e) { showError(e); }
+        break;
+      }
+      case "ai-undo": await doAction(() => api("ai/undo", { document_id: activeDoc().document_id })); break;
+      case "task-cancel": await doAction(() => api("ai/cancel_task", { task_id: target.dataset.id })); break;
+      case "toast-dismiss": {
+        if (target.dataset.server) await toastPromise(api("toast/dismiss", { id: Number(target.dataset.server) }));
+        else S.localToasts = S.localToasts.filter(x => String(x.id) !== target.dataset.id);
+        renderToasts(); break;
+      }
+    }
+  } catch (e) { showError(e); }
+});
+async function handleSelectionDelete() {
+  confirmDialog(t("panel.confirm", "Confirmation"), t("dialog.confirm_delete_selection", "Delete selection content?"), async () => {
+    await doAction(() => api("selection/delete_content", { document_id: activeDoc().document_id, confirm: true }));
+  });
+}
+document.addEventListener("change", async ev => {
+  const el = ev.target;
+  try {
+    if (el.dataset.change === "tool-opt") {
+      const value = el.type === "checkbox" ? el.checked : (["size","opacity","tolerance"].includes(el.dataset.key) ? Number(el.value) : el.value);
+      await api("tool/options", { [el.dataset.key]: value });
+    } else if (el.dataset.change === "palette-color") {
+      await doAction(() => api("palette/color", { document_id: activeDoc().document_id, foreground: el.dataset.fg === "1", hex: el.value.toUpperCase() }));
+    } else if (el.dataset.change === "playback-speed") {
+      await doAction(() => api("playback/speed", { document_id: activeDoc().document_id, speed: Number(el.value) }), false);
+    } else if (el.dataset.change === "playback-mode") {
+      await doAction(() => api("playback/mode", { document_id: activeDoc().document_id, mode: el.value }));
+      if (el.value === "loop_tag" && activeDoc()) await doAction(() => api("playback/play", { document_id: activeDoc().document_id }));
+    } else if (el.dataset.change === "view-flag") {
+      if (el.dataset.key === "onion_enabled" && activeDoc()) {
+        await api("view/update", { document_id: activeDoc().document_id, patch: { onion_enabled: el.checked } });
+        await refreshState(false); await refreshCanvas();
+      }
+    } else if (el.dataset.change === "frame-duration") {
+      const doc = activeDoc(); const fid = ctx(doc).active_frame_id;
+      await doAction(() => api("frame/duration", { document_id: doc.document_id, frame_id: fid, duration_ms: Number(el.value) }));
+    } else if (el.dataset.change === "layer-rename") {
+      await doAction(() => api("layer/rename", { document_id: activeDoc().document_id, layer_id: el.dataset.id, name: el.value }));
+    } else if (el.dataset.change === "layer-opacity") {
+      await doAction(() => api("layer/opacity", { document_id: activeDoc().document_id, layer_id: el.dataset.id, opacity: Number(el.value) }));
+    } else if (el.dataset.change === "layer-blend") {
+      await doAction(() => api("layer/blend", { document_id: activeDoc().document_id, layer_id: el.dataset.id, blend_mode: el.value }));
+    } else if (el.dataset.change === "layer-vis") {
+      await doAction(() => api("layer/visibility", { document_id: activeDoc().document_id, layer_id: el.dataset.id, visible: el.checked }));
+    } else if (el.dataset.change === "layer-lock") {
+      await doAction(() => api("layer/properties", { document_id: activeDoc().document_id, layer_id: el.dataset.id, patch: { locked: el.checked } }));
+    } else if (el.dataset.change === "layer-prop") {
+      await doAction(() => api("layer/properties", { document_id: activeDoc().document_id, layer_id: el.dataset.id, patch: { [el.dataset.key]: el.checked } }));
+    }
+  } catch (e) { showError(e); await refreshState(true); }
+});
+
+// ---------------------------------------------------------------------------
+// Polling and startup
+// ---------------------------------------------------------------------------
+setInterval(async () => {
+  if (!token || S.modal || gestureActive) return;
+  const ae = document.activeElement;
+  if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.tagName === "SELECT")) return;
+  try {
+    const prevDoc = activeDoc();
+    const snap = await api("poll", {});
+    if (!snap) return;
+    const prevRev = prevDoc ? prevDoc.info.revision : null;
+    const prevFrame = prevDoc ? ctx(prevDoc).active_frame_id : null;
+    const prevCount = (snap.tabs || []).length;
+    applySnapshot(snap);
+    const doc = activeDoc();
+    const newRev = doc ? doc.info.revision : null;
+    const newFrame = doc ? ctx(doc).active_frame_id : null;
+    if (doc && (newRev !== prevRev || newFrame !== prevFrame || prevCount !== (snap.tabs || []).length || (doc.playback && doc.playback.playback && doc.playback.playback.status === "playing"))) {
+      await refreshCanvas();
+    }
+  } catch (e) { /* poll errors are shown only on user actions */ }
+}, 400);
+
+(async function boot() {
+  if (!token) {
+    document.body.innerHTML = '<div style="padding:24px;font-family:sans-serif">Missing access token. Open the URL printed by <code>pixora-desktop</code> (it contains <code>#token=...</code>).</div>';
+    return;
+  }
+  try {
+    await refreshState(true);
+  } catch (e) {
+    showError(e);
+    const start = $("startScreen"); start.classList.remove("hidden");
+    start.innerHTML = `<h2>Pixora</h2><p class="danger">${esc(fmtError(e))}</p>`;
+  }
+})();
+</script>
+</body>
+</html>

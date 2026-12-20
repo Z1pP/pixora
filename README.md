@@ -1,0 +1,405 @@
+# Pixora
+
+**Pixora — Pixel Art & Animation Studio** с изолированным headless-ядром, единым Application API и MCP-адаптером для AI-агентов.
+
+> Текущий статус: завершены все этапы дорожной карты — **P0 — Project Foundation**, **P1 — Core Data Model · Pixel Engine · Color**, **P2 — History/Transactions · Rendering core**, **P3 — Application API · headless tools**, **P4 — MCP Vertical Slice 0**, **P5 — Full Tool Engine · Animation · Rendering cache**, **P6 — File Format Engine**, **P7 — Full MCP**, **P8 — Desktop UI** и **P9 — Integration · Hardening · Release**. **Pixora 1.0** готова: ядро, Application API, все 12 интерактивных инструментов, анимация/playback с onion skin, кэш рендера/`get_render_tiles`, файловый слой (`.pixora` с CRC32C/zlib/recovery/миграциями, PNG reader/writer, Sprite Sheet+JSON, JSON metadata, GIF export, ASE import/export, палитровые кодеки), workspace roots/атомарная запись, `open/save/export/import_palette/export_palette`, preview-PNG, транзакции, полный MCP-адаптер `pixora-mcp` (протокол `2026-07-28`, 59 инструментов, stdio + loopback Streamable HTTP/SSE, bearer/Origin/Host, MRTR/подтверждения, rate limit/квоты, resources/templates/prompts/подписки, Tasks extension для `apply_operations`), Desktop UI `pixora-desktop` (in-process контроллер поверх `PixoraApp` + loopback web-shell: Canvas View на `get_render_tiles` с клиентским LRU/оверлеями, инструменты, панели, таймлайн/playback/onion, палитра, AI Activity/lease/takeover/staged preview/Undo AI, диалоги/настройки, ru/en, темы, golden Canvas), **attached-режим MCP ↔ Desktop** (общий живой AppHost: `pixora-mcp --attach <instance-id|auto|discovery.json>`, discovery-файл с per-run токеном, loopback JSON-lines RPC), **crash-recovery journal** (снимки на commit/undo/redo, восстановление в unsaved-вкладку, диалог Recovery, CLI `--recovery-dir`), приёмка S01–S28, soak/hardening, оптимизации B10/B16 и переносимый релизный бандл (`scripts/package.ps1` / `package.sh`, `SHA256SUMS.txt`). Остаточные ограничения 1.0 (браузерный E2E, unsigned-бандл без ОС-инсталлятора, stored DEFLATE, один снимок recovery-журнала, ограничения P6/P7) зафиксированы в [`P9_CORE_REPORT.md`](Documentation/Implementation/P9_CORE_REPORT.md) §5 и [`IADR-0010`](Documentation/Implementation/adr/IADR-0010-p9-integration-hardening-release.md). Post-1.0 (этап **P10**, [`P10_PLAN.md`](Documentation/Implementation/P10_PLAN.md)): добавлен флаг `pixora-desktop --app-window` (отдельное окно установленного Chromium через `--app` + выделенный профиль) и **нативное окно ОС** `pixora-desktop-native` — отдельный адаптерный крейт `pixora-adapter-native` на `wry` + `tao` (WebView2 на Windows, WKWebView на macOS, WebKitGTK на Linux), хостящий ту же SPA/loopback-сервер/attached RPC/recovery; внешние зависимости изолированы в этом крейте, остальные крейты остаются без внешних зависимостей и с `#![forbid(unsafe_code)]` ([`IADR-0011`](Documentation/Implementation/adr/IADR-0011-p10-desktop-app-window.md), [`IADR-0012`](Documentation/Implementation/adr/IADR-0012-p10-native-window-adapter.md)).
+
+---
+
+## Документация
+
+| Раздел | Где |
+|---|---|
+| Архитектура Pixora 1.0 (24 документа, 16 ADR, 10 диаграмм) | [`Documentation/Architecture/README.md`](Documentation/Architecture/README.md) |
+| Реализация: статус, отчёты этапов, инженерные ADR | [`Documentation/Implementation/README.md`](Documentation/Implementation/README.md) |
+| Отчёт этапа P0 | [`Documentation/Implementation/P0_FOUNDATION_REPORT.md`](Documentation/Implementation/P0_FOUNDATION_REPORT.md) |
+| План и отчёт этапа P1 | [`P1_PLAN.md`](Documentation/Implementation/P1_PLAN.md), [`P1_CORE_REPORT.md`](Documentation/Implementation/P1_CORE_REPORT.md) |
+| План и отчёт этапа P2 | [`P2_PLAN.md`](Documentation/Implementation/P2_PLAN.md), [`P2_CORE_REPORT.md`](Documentation/Implementation/P2_CORE_REPORT.md) |
+| План и отчёт этапа P3 | [`P3_PLAN.md`](Documentation/Implementation/P3_PLAN.md), [`P3_CORE_REPORT.md`](Documentation/Implementation/P3_CORE_REPORT.md) |
+| План и отчёт этапа P4 | [`P4_PLAN.md`](Documentation/Implementation/P4_PLAN.md), [`P4_CORE_REPORT.md`](Documentation/Implementation/P4_CORE_REPORT.md) |
+| План и отчёт этапа P5 | [`P5_PLAN.md`](Documentation/Implementation/P5_PLAN.md), [`P5_CORE_REPORT.md`](Documentation/Implementation/P5_CORE_REPORT.md) |
+| План и отчёт этапа P6 | [`P6_PLAN.md`](Documentation/Implementation/P6_PLAN.md), [`P6_CORE_REPORT.md`](Documentation/Implementation/P6_CORE_REPORT.md) |
+| План и отчёт этапа P7 | [`P7_PLAN.md`](Documentation/Implementation/P7_PLAN.md), [`P7_CORE_REPORT.md`](Documentation/Implementation/P7_CORE_REPORT.md) |
+| План, отчёт и руководство P8 | [`P8_PLAN.md`](Documentation/Implementation/P8_PLAN.md), [`P8_CORE_REPORT.md`](Documentation/Implementation/P8_CORE_REPORT.md), [`P8_USER_GUIDE.md`](Documentation/Implementation/P8_USER_GUIDE.md) |
+| План, отчёт, матрица приёмки и руководство P9 | [`P9_PLAN.md`](Documentation/Implementation/P9_PLAN.md), [`P9_CORE_REPORT.md`](Documentation/Implementation/P9_CORE_REPORT.md), [`P9_ACCEPTANCE_MATRIX.md`](Documentation/Implementation/P9_ACCEPTANCE_MATRIX.md), [`P9_RELEASE_GUIDE.md`](Documentation/Implementation/P9_RELEASE_GUIDE.md) |
+| План и решения P10 (post-1.0, Desktop App Window, нативное окно) | [`P10_PLAN.md`](Documentation/Implementation/P10_PLAN.md), [`IADR-0011`](Documentation/Implementation/adr/IADR-0011-p10-desktop-app-window.md), [`IADR-0012`](Documentation/Implementation/adr/IADR-0012-p10-native-window-adapter.md) |
+| ADR выбора стека | [`IADR-0001`](Documentation/Implementation/adr/IADR-0001-rust-workspace-and-toolchain.md) |
+| Решения P1 (модель, Pixel Engine, цвет, `ModelIr`) | [`IADR-0002`](Documentation/Implementation/adr/IADR-0002-p1-core-model-decisions.md) |
+| Решения P2 (история/транзакции, рендер, onion, кэш) | [`IADR-0003`](Documentation/Implementation/adr/IADR-0003-p2-history-and-render-decisions.md) |
+| Решения P3 (Application API, lease/TTL, preview, tools) | [`IADR-0004`](Documentation/Implementation/adr/IADR-0004-p3-application-api-decisions.md) |
+| Решения P4 (`pixora-mcp`: протокол, MRTR, Tasks, resources, подписки) | [`IADR-0005`](Documentation/Implementation/adr/IADR-0005-p4-mcp-vertical-slice-decisions.md) |
+| Решения P5 (инструменты, playback/onion, preview-кэш и токены) | [`IADR-0006`](Documentation/Implementation/adr/IADR-0006-p5-tool-engine-animation-rendering-cache.md) |
+| Решения P6 (форматы файлов, `.pixora`, FileService, GIF/ASE/PNG и ограничения) | [`IADR-0007`](Documentation/Implementation/adr/IADR-0007-p6-file-format-engine-decisions.md) |
+| Решения P7 (59 инструментов/docs-as-code, условные подтверждения, rate limit, Streamable HTTP/SSE, CLI/workspace root и ограничения) | [`IADR-0008`](Documentation/Implementation/adr/IADR-0008-p7-full-mcp-decisions.md) |
+| Решения P8 (Desktop UI: `pixora-desktop`, in-process контроллер + loopback web-shell, CPU Canvas View, AI Activity/staged preview и ограничения) | [`IADR-0009`](Documentation/Implementation/adr/IADR-0009-p8-desktop-ui-decisions.md) |
+| Решения P9 (attached AppHost RPC, `pixora-mcp --attach`, crash-recovery journal, B10/B16, приёмка S01–S28, поставка и остаточные ограничения) | [`IADR-0010`](Documentation/Implementation/adr/IADR-0010-p9-integration-hardening-release.md) |
+| Решения P10 (app-mode окно Desktop `--app-window`, оценка вариантов нативного окна) | [`IADR-0011`](Documentation/Implementation/adr/IADR-0011-p10-desktop-app-window.md) |
+| Решения P10 (нативное окно `pixora-desktop-native` через `pixora-adapter-native`: `wry` + `tao`, изоляция внешних зависимостей, archtest) | [`IADR-0012`](Documentation/Implementation/adr/IADR-0012-p10-native-window-adapter.md) |
+
+---
+
+## Структура репозитория (P0 + P1 + P2 + P3 + P4 + P5 + P6 + P7 + P8 + P9 + P10)
+
+```
+Cargo.toml                     # Rust workspace (edition 2021)
+Cargo.lock
+rust-toolchain.toml            # stable + rustfmt + clippy
+rustfmt.toml
+crates/
+  pixora-core/                 # ядро без внешних зависимостей
+    src/util/                  # ErrorCode/CoreError, ResultEnvelope/ErrorEnvelope, ID, JSON
+    src/geometry/              # Point, Rect, IntRect, Region (set algebra), BitMask
+    src/ports/                 # Clock, IdGenerator, Scheduler, CancelToken, ProgressSink, ByteSource/Sink
+    src/policy/                # Policy: лимиты, TTL, квоты, дефолты
+    src/color/                 # Rgba8, ColorValue, палитры, ColorMapper, 19 blend-режимов, median cut
+    src/pixel/                 # TileArena/Tile, PixelBuffer, PixelView, PixelDraft (CoW), TileDeltaSet, ContentStore
+    src/model/                 # Document/Sprite/Layer/Frame/Cel/..., валидаторы, ModelIr (JSON)
+    src/document/              # DocumentSnapshot, DocumentStore, DocumentVersions, state_hash, prune
+    src/history/               # Change/ChangeSet, DocumentMutator, TransactionScope, HistoryTree/Engine, checkpoints
+    src/animation/             # PlaybackPlanner/PlaybackPlan, PlaybackSession, Timeline, FrameNavigator, neighbor_frames, export_sequence
+    src/render/                # Surface, Compositor, ReferenceCompositor, SceneTileCache, PreviewTileCache, токены, RenderService
+    src/tools/                 # geometry (line/ellipse/polygon/flood-fill/snap_to_angle), Ink/Brush, ToolRegistry, ToolSession
+    src/formats/               # compression (CRC32C/IEEE/Adler32, zlib stored writer + inflate), png, pixora, palette_codecs, spritesheet, gif, ase
+    tests/                     # P1/P2/P5/P6-интеграционные тесты; tests/goldens/ (JSON P1 + .pixora P6)
+  pixora-app/                  # Application API (PixoraApp), headless tools, preview PNG, транзакции/события/задачи
+    src/app.rs                 # PixoraApp: execute/envelopes, lease/TTL, idempotency, аудит, housekeeping
+    src/types.rs               # Principal/scopes, CallOptions, EditingContext, Artifact, TaskRecord, TxState
+    src/events.rs              # EventBus, подписки/фильтры, resync
+    src/support.rs             # детерминированный PNG RGBA8 (stored DEFLATE) + base64 (превью P3)
+    src/files.rs               # WorkspaceRoot, path-jail/симлинки, read_file_limited, write_files_atomic (temp+rename/rollback), roots_json
+    src/recovery.rs            # P9: crash-recovery journal (атомарные .pixora-снимок + JSON sidecar, list/restore/discard, очистка .tmp)
+    src/ops_*.rs               # document/query/transactions/preview/render/playback/tools + ops_files/ops_export (P6), recovery_* dispatch
+    src/mutations/             # слои, рисование/fill/erase_stroke/выделение/move, кадры/теги (copy ContentId fix), палитры
+    tests/goldens/             # golden PNG P3 + P5 (p3_*.png, p5_*.png)
+    tests/p3_api.rs            # headless API-сценарии, транзакции/lease/idempotency, preview, события
+    tests/p3_tools.rs          # примитивы, цветовые режимы, fill/erase/selection, parity tool sessions
+    tests/p3_tool_goldens.rs   # golden-тесты инструментов P3 (5 PNG)
+    tests/p3_benchmarks.rs     # ручные B4/B6 smoke-бенчмарки (ignored)
+    tests/p5_render_api.rs     # get_render_tiles, scene/preview/staged кэш, onion, apply_view_intent
+    tests/p5_tools.rs          # все 12 интерактивных инструментов, кисти/чернила/opacity, parity RGBA/Indexed/Gray
+    tests/p5_animation_api.rs  # frame ops/теги/linked cels/continuous, playback API с VirtualClock, ViewState
+    tests/p5_goldens.rs        # golden-тесты P5 (3 теста, 5 PNG: tools + onion)
+    tests/p5_benchmarks.rs     # ручные B5/B7/B9/B11 smoke-бенчмарки (ignored)
+    tests/p6_files.rs          # roots/open/save/path security/PNG/ASE импорт/палитры/audit (9)
+    tests/p6_export.rs         # export_png/gif/spritesheet/json_metadata/ase, scopes, snapshot isolation (11)
+    tests/p6_benchmarks.rs     # ручные B1/B2/B3/B13 smoke-бенчмарки (ignored, 15 замеров)
+    tests/p9_acceptance.rs     # P9: e2e S01, S02, S06, S22, S25, S26 (6)
+    tests/p9_recovery.rs       # P9: recovery journal lifecycle/restart/restore/discard/validation (2)
+    tests/p9_soak.rs           # P9: детерминированный soak 350 шагов draw/undo/redo vs эталонная модель (1)
+  pixora-mcp/                  # MCP-адаптер (bin `pixora-mcp`): только pixora-app + pixora-observability
+    src/server.rs              # dispatch, tools/call, MRTR/подтверждения, rate limit, Tasks, progress, subscriptions/listen; ApiBackend + кэш tools/list (B16)
+    src/catalog.rs             # 59 инструментов в порядке `14`, строгие JSON Schema 2020-12 ($defs, outputSchema)
+    src/http.rs                # Streamable HTTP 2026-07-28: POST /mcp, JSON/request-scoped SSE, bearer, Host/Origin, loopback TCP
+    src/attached.rs            # P9: attached-клиент к Desktop AppHost (discovery-файл, handshake now, сериализация CallOptions, ATTACHED_UNAVAILABLE)
+    src/{config,main}.rs       # CLI: --transport stdio|http, --attach/--instance, --bind/--port, PIXORA_MCP_TOKEN, --workspace, профили
+    src/{jsonrpc,schema,confirm,crypto,transport,util}.rs  # JSON-RPC, subset-схемы, stateless MRTR, stdio/memory
+    src/{resources,prompts}.rs # resources/list|templates/list|read, 8 шаблонов, подписки, 6 промптов-шаблонов
+    tests/p4_*.rs              # базовые protocol/security/tasks/resources/parity/stdio/benchmarks (parity 22 среза)
+    tests/p7_*.rs              # catalog/docs-as-code (14/15), parity всех 59, security, http, benchmarks B16 (ignored)
+    tests/p9_attached.rs       # P9: реальный процесс pixora-mcp --attach против mock AppHost (1)
+    tests/p9_hardening.rs      # P9: кэш tools/list и валидация курсоров (1)
+  pixora-desktop/              # Desktop UI (bin `pixora-desktop`): in-process DesktopApp + loopback web-shell + attached RPC
+    src/state.rs               # UI store/settings/ViewState/ToolOptions/DocumentTab/AiState/QueryCounters
+    src/i18n.rs                # строки ru/en и локализация ошибок по кодам
+    src/canvas.rs              # клиентский TileCache LRU, CPU-композитор (B10), оверлеи, PNG
+    src/controller.rs          # DesktopApp: reducer событий, команды/шорткаты, tools, canvas, AI Activity, dialogs, recovery, mcp_attach
+    src/attached_rpc.rs        # P9: loopback JSON-lines AppHost RPC, discovery-файл с per-run токеном, principal-фильтр (mcp)
+    src/app_window.rs          # P10: app-mode окно через установленный Chromium (Edge/Chrome `--app`, выделенный профиль, override env)
+    src/web.rs                 # loopback HTTP handler/TCP-сервер (Host/Origin/token/лимиты), встроенная SPA, attached host
+    src/app.html               # SPA: canvas, панели, диалоги (в т.ч. Recovery), темы, i18n, DPI, доступность, Attached AppHost в Settings
+    src/main.rs                # CLI: --workspace/--bind/--port/--token/--log-level/--no-mcp-attach/--recovery-dir/--app-window/--version/--help
+    tests/p8_*.rs              # shell, canvas, tools parity, AI Activity, dialogs/web/CLI, golden, benchmarks B10/B12
+    tests/p9_attached_rpc.rs   # P9: discovery/токен/principal/shared state/cleanup attached RPC (1)
+    tests/p9_recovery_ui.rs    # P9: Desktop recovery UI restore/discard/render (1)
+    tests/p10_app_window.rs    # P10: CLI --app-window — help/валидация, fallback без браузера, запуск с явным браузером (3)
+    tests/goldens/             # p8_canvas_scene.png, p8_canvas_overlays.png, p8_canvas_ai_staged.png
+  pixora-adapter-native/       # P10: нативное окно ОС (bin `pixora-desktop-native`): wry + tao поверх pixora-desktop, #![forbid(unsafe_code)]
+    src/main.rs                # CLI (--workspace/--bind/--port/--token/--no-mcp-attach/--recovery-dir), tao event loop, wry WebView2/WKWebView/WebKitGTK, navigation-фильтр, unit-тесты (3)
+  pixora-testkit/              # тестовая инфраструктура (только для тестов/инструментов)
+    src/                       # VirtualClock, ManualScheduler, DeterministicIdGenerator, SplitMix64,
+                               # TempWorkspace, RecordingProgressSink, GoldenStore/RgbaImage,
+                               # BenchHarness, TestHost, PixelGen/DocGen
+    tests/goldens/             # проверенные golden PNG (checker_8x8.png, p2_*.png)
+    tests/p1_benchmarks.rs     # ручные P1-микробенчмарки (ignored, без CI-порогов)
+    tests/p2_benchmarks.rs     # ручные P2-микробенчмарки истории/рендера/кэша (ignored)
+  pixora-observability/        # структурированные логи с redaction, метрики-счётчики
+  pixora-archtests/            # архитектурные тесты зависимостей и циклов (12 тестов)
+Documentation/
+  Architecture/                # архитектурная документация (этап Architecture Design)
+  Implementation/              # отчёты этапов, инженерные ADR (IADR-0001…0012), планы (включая P10), руководство P8, матрица приёмки и release guide P9
+scripts/
+  check.ps1 / check.sh         # локальный эквивалент CI (fmt, clippy, tests, docs)
+  package.ps1 / package.sh     # release-сборка (pixora-desktop, pixora-adapter-native, pixora-mcp) и бандл dist/pixora-<version>-<os>-<arch>/ с SHA256SUMS.txt
+.github/workflows/ci.yml       # CI: fmt, clippy -D warnings, tests, docs (Linux/macOS/Windows)
+```
+
+**Правило зависимостей:** `Adapters → Application → Core → базовые типы`; `pixora-core` не имеет зависимостей (ни внешних, ни от testkit/observability); `pixora-app` зависит только от `pixora-core` (dev — только `pixora-testkit`); `pixora-mcp` зависит только от `pixora-app` + `pixora-observability` (dev — только `pixora-testkit`, без прямого `pixora-core` и без файлового I/O в `src`; `std::net` разрешён только в `src/http.rs` (loopback Streamable HTTP) и `src/attached.rs` (loopback attached-клиент), `std::fs` — только в `src/attached.rs` для чтения discovery-файла); `pixora-desktop` зависит только от `pixora-app` + `pixora-observability` (dev — только `pixora-testkit`, без `pixora-core`/`pixora-mcp`, без внешних крейтов; `std::process::Command` разрешён только в `src/app_window.rs` для запуска локального Chromium в app-mode); `pixora-adapter-native` — единственный крейт с внешними зависимостями (`tao`, `wry`), зависит только от `pixora-app` + `pixora-desktop`, без `pixora-core`/`pixora-mcp`/`pixora-testkit` и с `#![forbid(unsafe_code)]`. Правило проверяется автоматически в `pixora-archtests` (12 тестов).
+
+---
+
+## Быстрый старт
+
+Требуется стабильный Rust toolchain с `rustfmt` и `clippy` (см. `rust-toolchain.toml`). В P0–P9 внешние крейты не используются — эти крейты собираются без доступа к crates.io. В post-1.0 крейте `pixora-adapter-native` (нативное окно) добавлены внешние зависимости `tao`/`wry`, поэтому для его сборки нужен доступ к crates.io (или кэш/вендоринг); на Linux также требуются `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libsoup-3.0-dev`, `libjavascriptcoregtk-4.1-dev`, `pkg-config`.
+
+```bash
+cargo test --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+```
+
+Запуск MCP-адаптера (stdio, встроенный headless AppHost, профиль `artist` по умолчанию):
+
+```bash
+cargo run -p pixora-mcp -- --transport stdio --headless --profile artist
+```
+
+Каждый запрос/ответ — одна строка JSON-RPC 2.0; `server/discover` можно отправлять без `_meta`, остальные запросы — с `params._meta["io.modelcontextprotocol/protocolVersion"] = "2026-07-28"`. Доступны все 59 инструментов (`viewer` — 14 read-only, `artist` — 59, `exporter` — 19).
+
+Запуск headless Streamable HTTP (loopback `POST /mcp`, bearer-токен только из env `PIXORA_MCP_TOKEN` ≥32 символов, токен не логируется; `--port 0` — ephemeral, фактический порт пишется в `server_started`):
+
+```powershell
+# Windows PowerShell
+$env:PIXORA_MCP_TOKEN = "0123456789abcdef0123456789abcdef0123456789"
+cargo run -p pixora-mcp -- --transport http --bind 127.0.0.1 --port 8765 --headless --profile artist
+```
+
+```bash
+# POSIX shell
+PIXORA_MCP_TOKEN=0123456789abcdef0123456789abcdef0123456789 \
+  cargo run -p pixora-mcp -- --transport http --bind 127.0.0.1 --port 8765 --headless --profile artist
+```
+
+HTTP-клиент должен отправлять `Host`/`Origin` loopback, `Content-Type: application/json` (опционально `Authorization: Bearer <token>`, `MCP-Protocol-Version`/`Mcp-Method`/`Mcp-Name`, `Accept: application/json, text/event-stream`); `server/discover` доступен без токена. Подробности — [`P7_CORE_REPORT.md`](Documentation/Implementation/P7_CORE_REPORT.md).
+
+Запуск Desktop UI. **Нативное окно ОС** (post-1.0, P10-02; WebView2 на Windows, WKWebView на macOS, WebKitGTK на Linux; без браузерных вкладок и адресной строки):
+
+```powershell
+cargo run -p pixora-adapter-native -- --workspace .\workspace --port 0
+# или готовый бинарь из бандла:
+.\dist\pixora-0.1.0-windows-amd64\pixora-desktop-native.exe --workspace .\workspace --port 0
+```
+
+Окно открывает ту же встроенную SPA; в фоновом потоке работает loopback-сервер (`127.0.0.1`/`[::1]`), attached AppHost RPC и crash-recovery journal; в stdout печатаются URL с `#token=...`, строка `Pixora Desktop MCP attach: pixora-mcp --attach <instance_id>` и `Pixora Desktop native window: Pixora Desktop`. Закрытие окна останавливает сервер и удаляет discovery-файл attached RPC. Флаги: `--workspace <dir>`, `--bind`, `--port`, `--token`, `--no-mcp-attach`, `--recovery-dir <dir>`; см. [`IADR-0012`](Documentation/Implementation/adr/IADR-0012-p10-native-window-adapter.md).
+
+Веб-вариант (in-process `PixoraApp` + локальный loopback web-shell; сервер печатает URL и строку attach):
+
+```bash
+cargo run -p pixora-desktop -- --workspace ./workspace --port 0
+```
+
+Сервер слушает только `127.0.0.1`/`[::1]`; все действия UI идут через Rust-контроллер, SPA получает доступ к `/api/*` только с токеном из fragment. По умолчанию включены attached AppHost RPC (отключается `--no-mcp-attach`) и crash-recovery journal (каталог `--recovery-dir <dir>` / `PIXORA_RECOVERY_DIR`, по умолчанию `<temp>/pixora-desktop/recovery`). Кнопка **Help** в меню открывает диалог **Recovery** со списком записей журнала и кнопками Restore/Discard; восстановленный документ открывается новой несохранённой вкладкой.
+
+Отдельное окно через установленный Chromium (post-1.0, P10-01; без собственного WebView-крейта): добавьте `pixora-desktop --app-window` — Desktop найдёт Edge/Chrome/Chromium, запустит его в режиме `--app=<loopback-url>` с выделенным профилем (`<temp>/pixora-desktop/app-profile`) и откроет UI в окне без вкладок и адресной строки. Браузер можно задать явно через `PIXORA_DESKTOP_BROWSER`, каталог профиля — через `PIXORA_DESKTOP_APP_PROFILE_DIR`; если Chromium не найден, Desktop печатает предупреждение и продолжает работать с обычным URL ([`IADR-0011`](Documentation/Implementation/adr/IADR-0011-p10-desktop-app-window.md)).
+
+Запуск MCP-агента, подключённого к тому же живому Desktop AppHost (общие документы, lease, события, staged preview, takeover; `--workspace`/`--headless` с `--attach` несовместимы):
+
+```powershell
+cargo run -p pixora-mcp -- --transport stdio --attach auto --profile artist
+# или явный instance id / путь к discovery JSON из %TEMP%\pixora-desktop\instances (override: PIXORA_DESKTOP_INSTANCE_DIR):
+cargo run -p pixora-mcp -- --transport stdio --attach desktop-<pid>-<8hex>
+```
+
+Краткое руководство пользователя — [`P8_USER_GUIDE.md`](Documentation/Implementation/P8_USER_GUIDE.md); руководство по поставке, MCP-подключению, recovery и migration notes — [`P9_RELEASE_GUIDE.md`](Documentation/Implementation/P9_RELEASE_GUIDE.md); детали и ограничения — [`P9_CORE_REPORT.md`](Documentation/Implementation/P9_CORE_REPORT.md), [`P8_CORE_REPORT.md`](Documentation/Implementation/P8_CORE_REPORT.md), [`P10_PLAN.md`](Documentation/Implementation/P10_PLAN.md), [`IADR-0009`](Documentation/Implementation/adr/IADR-0009-p8-desktop-ui-decisions.md), [`IADR-0010`](Documentation/Implementation/adr/IADR-0010-p9-integration-hardening-release.md), [`IADR-0011`](Documentation/Implementation/adr/IADR-0011-p10-desktop-app-window.md), [`IADR-0012`](Documentation/Implementation/adr/IADR-0012-p10-native-window-adapter.md).
+
+Сборка релизного переносимого бандла (release-бинари `pixora-desktop`/`pixora-desktop-native`/`pixora-mcp`, документация, `SHA256SUMS.txt`, smoke `--version`):
+
+```powershell
+# Windows PowerShell → dist\pixora-<version>-windows-<arch>\
+.\scripts\package.ps1
+```
+
+```sh
+# POSIX shell → dist/pixora-<version>-<os>-<arch>/
+./scripts/package.sh
+```
+
+Локальный полный прогон:
+
+```powershell
+# Windows PowerShell
+.\scripts\check.ps1
+```
+
+```bash
+# POSIX shell
+./scripts/check.sh
+```
+
+### Специальные режимы тестовой инфраструктуры
+
+| Переменная | Действие |
+|---|---|
+| `PIXORA_UPDATE_GOLDENS=1` | Перезаписывает golden-файлы при отличии (`GoldenStore`/PNG и `.pixora` P6), например: `PIXORA_UPDATE_GOLDENS=1 cargo test -p pixora-testkit --test golden_fixture`; для `.pixora`: `PIXORA_UPDATE_GOLDENS=1 cargo test -p pixora-core --test p6_pixora pixora_golden_bytes_for_fixed_documents` |
+| `PIXORA_WRITE_P1_GOLDENS=1` | Перезаписывает golden JSON `ModelIr`: `PIXORA_WRITE_P1_GOLDENS=1 cargo test -p pixora-core --test p1_model_ir write_p1_goldens -- --ignored` |
+| `PIXORA_UPDATE_BASELINES=1` | Записывает baseline бенчмарка при вызове `BenchHarness::record` |
+
+Ручной прогон микробенчмарков (без порогов в CI):
+
+```bash
+cargo test -p pixora-testkit --test p1_benchmarks -- --ignored --nocapture
+cargo test -p pixora-testkit --test p2_benchmarks -- --ignored --nocapture
+cargo test -p pixora-app --test p3_benchmarks -- --ignored --nocapture
+cargo test -p pixora-mcp --test p4_benchmarks -- --ignored --nocapture
+cargo test -p pixora-app --test p5_benchmarks -- --ignored --nocapture
+cargo test -p pixora-app --test p6_benchmarks -- --ignored --nocapture
+cargo test -p pixora-mcp --test p7_benchmarks -- --ignored --nocapture
+cargo test -p pixora-desktop --test p8_benchmarks -- --ignored --nocapture
+```
+
+MCP-адаптер (stdio + loopback HTTP, 59 инструментов; B16-замеры — в [`P4_CORE_REPORT.md`](Documentation/Implementation/P4_CORE_REPORT.md) §6.1 и [`P7_CORE_REPORT.md`](Documentation/Implementation/P7_CORE_REPORT.md) §6.1):
+
+```bash
+cargo test -p pixora-mcp --all-targets --locked
+```
+
+Golden-рендеры P2 и golden-инструменты P3/P5 (`PIXORA_UPDATE_GOLDENS=1` перезаписывает PNG при отличии):
+
+```bash
+cargo test -p pixora-testkit --test p2_render_goldens -- --nocapture
+cargo test -p pixora-app --test p3_tool_goldens -- --nocapture
+cargo test -p pixora-app --test p5_goldens -- --nocapture
+cargo test -p pixora-desktop --test p8_goldens -- --nocapture
+```
+
+Desktop UI (shell/canvas/tools/AI Activity/dialogs+web/CLI/goldens):
+
+```bash
+cargo test -p pixora-desktop --all-targets --locked
+```
+
+---
+
+## Что уже есть в P0
+
+- **`pixora-core::util`** — полный каталог `ErrorCode` (66 кодов из архитектурного словаря), `CoreError`, `ResultEnvelope`/`ErrorEnvelope`/`ApiMeta`/`Warning`, префиксные ID (`DocumentId`, `LayerId`, …; `DocumentSelector` с `"active"`-alias), канонический JSON (`JsonValue`: детерминированная сериализация, строгий парсер с защитой от переполнения глубины и дублей ключей).
+- **`pixora-core::geometry`** — `Point`, API `Rect`, внутренний полуоткрытый `IntRect`, нормализованный `Region` (union / intersect / subtract / clip / translate) с проверкой инвариантов и property-тестами против точечного оракула.
+- **`pixora-core::ports`** — `Clock` (+`SystemClock`), `IdGenerator` (+`SystemIdGenerator`: ULID-подобные монотонные ID), `Scheduler` (+`ThreadScheduler`), `CancelToken`, `ProgressSink`/`NoopProgressSink`, `ByteSource`/`ByteSink` (+реализации для `&[u8]` и `Vec<u8>`).
+- **`pixora-core::policy`** — `Policy` (лимиты документа/холста/пагинации/файлов, TTL транзакций, бюджеты истории, preview-лимиты, контексты, задачи, артефакты, идемпотентность, rate limits, MCP-политика) с `validate()`, `production_defaults()`, `for_tests()` и JSON-сериализацией.
+- **`pixora-testkit`** — детерминированные часы/ID/планировщик, seeded PRNG, временные workspace-каталоги, запись прогресса, golden-хранилище с минимальным детерминированным PNG-кодеком (stored DEFLATE; только для тестов), benchmark-харнесс с JSON-результатами и baseline-сравнением, `TestHost`-каркас.
+- **`pixora-observability`** — `Redactor` (Bearer/ключ-значение/абсолютные пути/JSON), структурированные JSON-логи (`Logger`, `StderrLogSink`, `MemoryLogSink`), `MetricsRegistry`.
+- **`pixora-archtests`** — автоматическая проверка слоёв, запрета циклов, отсутствия зависимостей у core и отсутствия сетевых/процессных API в core.
+- **CI и документация** — GitHub Actions (matrix по ОС), локальные скрипты проверки, отчёт P0 и план P1.
+
+## Что добавлено в P1
+
+- **`pixora-core::model`** — `Document`, `Sprite`, `CanvasSpec`, `Layer` (дерево, флаги, группы, clipping, фон), `Frame`, `Cel`, `FrameTag`, `Selection` (`BitMask`), `DocumentSettings`, `DocumentMetadata`, `Assets`, `GridSpec`, `ColorSpace`, `TagDirection`, `RgbColor`, `BackgroundPreference`, `PixelRatio`; чистые валидаторы инвариантов с политиками и структурированными ошибками; `ModelIr` с каноническим JSON (`documentFormat: 1`), строгим парсером и round-trip.
+- **`pixora-core::pixel`** — `TileArena`/`Tile`/`TileRef` (refcount, поколения, пул), `PixelBuffer` (тайлы 64×64, разреженность, CoW через `Clone`/`Drop`), `PixelView`, `PixelDraft` (`set_pixel`, `write_span`, `fill_rect`, `blit`, `blit_masked`, точный/тайловый dirty `Region`, `no_op`), `TileDeltaSet` (`apply`/`revert`), `CelContent`/`ContentStore`.
+- **`pixora-core::color`** — `Rgba8`, `ColorValue`, `ColorMode`/`PixelFormat`/`PixelValue`, палитры и `ColorMapper` (LRU), `rgba_to_index`/`indexed_to_rgba`, 19 blend-режимов и Q8 source-over (`composite_pixel`), `onion_tint`, `luma601`, детерминированный `median_cut` и `quantize_pixels` с golden-палитрами.
+- **`pixora-testkit`** — генераторы `PixelGen`/`DocGen` с seed и ручные микробенчмарки P1 на `BenchHarness`.
+- **Проверки** — 212 тестов на момент завершения P1; подробности — в [`P1_CORE_REPORT.md`](Documentation/Implementation/P1_CORE_REPORT.md).
+
+## Что добавлено в P2
+
+- **`pixora-core::document`** — `DocumentVersions` (монотонные версии дерева/слоёв/cel’ов/палитр/selection), `DocumentSnapshot` (`Arc<Document>` + версии + детерминированный `state_hash` по `ModelIr` и сырым пикселям referenced-контентов), `DocumentStore`, `prune_unreferenced_contents`.
+- **`pixora-core::history`** — `Change` (`PixelContentDelta` с `TileDeltaSet::between` + структурные команды слоёв/кадров/cel’ов/тегов/палитр/selection) и атомарный `ChangeSet`; `DocumentMutator` (read-your-writes overlay, схлопывание повторных пиксельных правок cel’а в одну дельту, слияние property-команд, бюджеты staging) и `TransactionScope`; `HistoryTree`/`HistoryEngine` (commit/rollback, Undo/Redo без новых записей, ветвление и `preferredChild`, coalescing серий, `SavedState`/`isModified`), `CheckpointStore`, `HistoryMemoryPolicy` (вытеснение неактивных веток, компактизация с `BeforeCompaction` checkpoint, `HistoryStats`).
+- **`pixora-core::render`** — `Surface` (RGBA8 straight), `RenderRequest`/`RenderBackground`/`OnionSkinOptions`, `RenderPlan` (порядок `(base_order + zIndex, zIndex, id)`, clip-группы, изолированные группы и pass-through, background-слой), CPU `Compositor` (`render`, `render_parallel`), независимый попиксельный `ReferenceCompositor`, `RenderBackend`/`CpuRenderBackend`; форматы RGBA8/Indexed8 (палитра кадра)/Gray8A, фон Transparent/Checker/Color, базовый onion skin (Merge/RedBlueTint, Behind/InFront, loop tag, scope layer).
+- **`pixora-core::render::{cache,service}`** — `SceneTileCache` (ключ `(documentId, frameId, TileKey)`, fail-safe `SceneTileDeps`, LRU по байтам, регионная/кадровая/документная инвалидация, `CacheStats`) и `RenderService` (кэширующий рендер с частичными регионами; onion идёт напрямую и кэш не затрагивает).
+- **`Policy`** — `TransactionPolicy::{max_staging_bytes, max_staging_commands}`, `HistoryPolicy::{retain_saved_path, max_branch_entries}`, `CachePolicy { scene_tile_bytes, preview_tile_bytes }`.
+- **`pixora-testkit`** — 5 golden PNG-сценариев рендера P2 (`p2_blend_modes`, `p2_groups_clipping_zindex`, `p2_indexed_checker`, `p2_gray_background`, `p2_onion_tint`) и ручные ignored-бенчмарки `p2_benchmarks` (история, рендер 64×64, кэш hit/miss).
+- **Проверки** — 239 passed, 0 failed, 3 ignored (`cargo test --workspace --all-targets --locked`); `fmt`/`clippy -D warnings`/`doc` зелёные; `pixora-archtests` 5/5; подробности и наблюдения бенчмарков — в [`P2_CORE_REPORT.md`](Documentation/Implementation/P2_CORE_REPORT.md).
+
+## Что добавлено в P3
+
+- **`pixora-app` (`PixoraApp`)** — единый Application API: `execute(operation, params, &CallOptions)` с `ResultEnvelope`/`ErrorEnvelope`, idempotency (FNV-1a дайджест, повтор сохранённого конверта, `IDEMPOTENCY_CONFLICT`), scopes (`documents:read/create/write`, `export`, `lease:revoke`), контексты (active layer/frame, FG/BG, TTL), аудит и housekeeping; новый workspace-крейт зависит только от `pixora-core` (dev — `pixora-testkit`), без внешних зависимостей и `unsafe`.
+- **Транзакции/lease** — одна активная явная транзакция на документ, auto-transaction для одиночных мутаций, `begin/commit/rollback/renew/get_transaction_status/revoke_write_lease`, TTL + `renew_on_use` + `max_lifetime`, ленивое истечение, идемпотентные commit/rollback, `TRANSACTION_ACTIVE`/`WRITE_LEASE_HELD`/`TRANSACTION_NOT_OWNER`/`TRANSACTION_EXPIRED`/`LEASE_REVOKED`/`REVISION_CONFLICT`, staged-чтение и staged-preview владельцем.
+- **Документ, запросы, мутации** — `create/close_document`, workspace/capabilities/roots-заготовка; запросы info/structure/canvas/layers/layer_info/pixel/selection/timeline/animation_info/frame_info/palette(s)/artifact(s) с курсорами (`cs:`, `l:`, `li:`, `o:`, `h:`); мутации слоёв (дерево, clipping, lock/unlock, подтверждения), рисования (`draw_pixel/line/rectangle/ellipse/polygon/polyline`, `fill_area`, `erase_area`, `move_layer_content`, `sample_color`), выделения (`create/clear/invert/move_selection`, `delete_selection_content`), кадров/тегов/палитр — всё через `DocumentMutator`.
+- **`core::tools`** — геометрия (Bresenham, pixel-perfect, rectangle/ellipse/polygon runs, flood fill), `Ink::{Normal,Copy}`, `Brush` (square/circle/pixel, 1..=64), `ToolRegistry::builtin()` (12 инструментов, JSON-schema-подобные дескрипторы, `catalog_version: "1.0"`), `ToolSession`/`PointerEvent`/`ToolPreview`/`ToolChangeSet`; в ядре добавлен `DocumentMutator::set_cel_content_with_delta` и JSON-хелперы.
+- **`apply_operations` и задачи** — атомарный план (одна запись Undo; ошибка → откат с `operation_index`/`completed_count`/`rolled_back`; присоединение к явной TX), `atomic=false` (по одной TX на операцию, `stop_on_error`), `background=true` (синхронный in-process baseline + `TaskRecord`, `get_task_status/list_tasks/cancel_task`).
+- **Preview/Render и артефакты** — детерминированный PNG RGBA8 (stored DEFLATE) в `pixora-app`; цели document/frame/layer/region/spritesheet, `scale`/`max_width`/`max_height`, `effective_scale`, `truncated`, байтовый лимит с ×2-даунскейлом, checker 8×8 в итоговых координатах, onion skin, staged-preview, Artifact Store с TTL и лимитом.
+- **События и интерактивные сессии** — bounded EventBus, `subscribe/unsubscribe/poll_events`, фильтры, `seq`, `resync_required`; `begin_tool_session/tool_pointer/tool_end/tool_cancel` с трансляцией жестов в примитивы (общая история/parity), read-only `zoom`/`eyedropper` без lease, откат при отмене/ошибке/TTL; `ArtifactCreated`/`DocumentCommitted`/`UndoRedoApplied` и др. события с `dirty`.
+- **Проверки** — **262 passed, 0 failed, 4 ignored** (`cargo test --workspace --all-targets --locked`); `fmt`/`clippy -D warnings`/`doc` зелёные; `pixora-archtests` **7/7**; 5 golden PNG P3 (`crates/pixora-app/tests/goldens/p3_*.png`); ручные ignored-бенчмарки B4/B6 (`p3_benchmarks`); подробности, отклонения и наблюдения — в [`P3_CORE_REPORT.md`](Documentation/Implementation/P3_CORE_REPORT.md) и [`IADR-0004`](Documentation/Implementation/adr/IADR-0004-p3-application-api-decisions.md).
+
+## Что добавлено в P4
+
+- **`pixora-mcp` (Adapter layer, lib + bin `pixora-mcp`)** — тонкий stateless MCP-адаптер поверх `PixoraApp::execute`: normal-зависимости только `pixora-app` + `pixora-observability`, dev — `pixora-testkit`, без внешних крейтов и `unsafe`; archtests 9/9 (добавлены правила зависимостей и чистоты исходников адаптера). Каждый инструмент — одна операция API; геометрии, рендера, истории и файловой логики в адаптере нет.
+- **CLI и профили:** `--transport stdio`, `--headless` (встроенный in-memory AppHost; режим по умолчанию), `--profile viewer|artist|exporter`, `--read-only`, `--workspace <dir>` (метка до P6), `--log-level`, `--version`, `--help`; `--attach`/`--instance`/`--legacy-compat`/не-stdio транспорт → ошибка exit 2; EOF → exit 0. Профили только сужают scopes (`viewer` — `documents:read`; `artist` — read/create/write/export; `exporter` — read/export; `--read-only` → read); `lease:revoke` не выдаётся; principal `mcp_<profile>`.
+- **Протокол `2026-07-28`:** newline-delimited JSON-RPC stdio (stdout — только протокол, структурированные JSON-логи — в stderr, лимит строки 1 MiB) и `MemoryTransport`; `_meta` (`protocolVersion` обязателен везде, кроме bootstrap `server/discover`; `clientInfo`, `clientCapabilities`, `progressToken`), `server/discover`, `ping`, `tools/list` (пагинация, курсоры, `cacheScope`, `ttlMs`, фильтрация по scopes), `tools/call` (`resultType: "complete"`, `content`, `structuredContent`, `isError`, ошибки protocol vs tool), `notifications/progress`, `notifications/cancelled`, `initialize` → `-32601`.
+- **Каталог вертикального среза (22 инструмента):** `create_document`, `get_document_info`, `get_document_structure`, `get_canvas_info`, `create_layer`, `delete_layer`, `draw_pixel`, `draw_line`, `draw_rectangle`, `fill_area`, `erase_area`, `create_frame`, `duplicate_frame`, `undo`, `redo`, `begin_transaction`, `commit_transaction`, `rollback_transaction`, `get_document_preview`, `apply_operations`, `get_task_status`, `cancel_task`; строгие JSON Schema 2020-12 subset (`$defs`, `additionalProperties: false`, общий `outputSchema`), destructive — `delete_layer`/`erase_area`, task-capable — `apply_operations`.
+- **Preview:** `get_document_preview` → `content = [image/png (base64), text JSON, resource_link pixora://artifacts/art_…]`; `structuredContent` без дублирования `preview.bytes_base64`; staged-preview по `transaction_id`; PNG детерминирован и совпадает с артефактом.
+- **MRTR-подтверждения:** политики `Elicitation` (по умолчанию), `ExplicitArg`, `Deny`, `Disabled`; stateless HMAC-SHA256 `requestState` (привязка principal/tool/args-digest/TTL, per-instance секрет), `input_required` с `elicitation/create`, accept/decline/cancel, истечение → свежий токен, `confirm=true` не обходит `Elicitation`.
+- **Tasks extension и progress:** `apply_operations(background=true)` + `clientCapabilities.extensions["io.modelcontextprotocol/tasks"]` → `CreateTaskResult` (`resultType: "task"`), `tasks/get` (вложенный `CallToolResult`/ошибка), `tasks/cancel`/`tasks/update` (ack), без capability — принудительно синхронный вызов; `notifications/progress` перед финальным ответом; `notifications/cancelled` закрывает подписку (`unsubscribe`).
+- **Resources, подписки, промпты:** `resources/list` (workspace, 7 ресурсов на документ, 6 alias’ов `pixora://document/current…`, артефакты; курсоры/`ttlMs`/`cacheScope`), `resources/templates/list` (8 шаблонов), `resources/read` (JSON `text`, PNG `blob`, preview-query `frame_index/scale/max_width/max_height`; коды `RESOURCE_NOT_FOUND`/`FRAME_NOT_FOUND`/`LIMIT_EXCEEDED`/`INVALID_URI`); `subscriptions/listen` (первым — `notifications/subscriptions/acknowledged` с `_meta.subscriptionId`, только `resourcesListChanged`/`resourceSubscriptions`, лимиты, `notifications/resources/list_changed|updated`); 6 статических промптов (`prompts/list|get`, валидация аргументов/дефолтов/диапазонов).
+- **Исправление ядра:** `Change::RemoveLayer` теперь уплотняет `order` оставшихся siblings (`reordered_siblings`, apply/revert, undo восстанавливает `0,1,2`); регрессионный тест `p2_history` — найден при MRTR-тестировании `delete_layer` среднего из трёх слоёв.
+- **Проверки:** **287 passed, 0 failed, 5 ignored** (`cargo test --workspace --all-targets --locked`); `fmt`/`clippy -D warnings`/`doc` зелёные; `pixora-archtests` **9/9**; `pixora-mcp` — 22 passed + 1 ignored (`p4_protocol` 3, `p4_security` 4, `p4_tasks` 3, `p4_resources` 3, `p4_stdio` 2, `p4_parity` 1, unit 6) + `p4_benchmarks` (ignored, B16); подробности, ограничения и числа B16 — в [`P4_CORE_REPORT.md`](Documentation/Implementation/P4_CORE_REPORT.md) и [`IADR-0005`](Documentation/Implementation/adr/IADR-0005-p4-mcp-vertical-slice-decisions.md).
+
+## Что добавлено в P5
+
+- **Tool Engine (все 12 инструментов через `ToolSession`)** — `pencil`, `eraser`, `eyedropper`, `paint_bucket`, `line`, `rectangle`, `filled_rectangle`, `ellipse`, `filled_ellipse`, `selection`, `move` (`cel`/`pixels`), `zoom`→`ViewIntent`; плоские и вложенные pointer-события (`down/move/up/cancel`), начальный `pointer` в `begin_tool_session`, проверка порядка, `pressure` 0..1, модификаторы `shift`/`angle_snap` (45°), live-preview с derived primitive, отмена/rollback/lease, read-only zoom/eyedropper без lease. `derive_primitive` переиспользует программные mutation-операции — parity по пикселям в RGBA/Indexed/Grayscale; поддержаны `Ink::{Normal,Copy}`, `opacity`, кисти square/circle/pixel (1..=64). Интерактивный eraser переведён на свободный штрих и новую API-операцию `erase_stroke` (в `OPERATIONS`/`get_capabilities`); consecutive-дубли координат схлопываются, `shape` выделения не конфликтует с формой кисти.
+- **Анимация (`pixora-core::animation`)** — `Timeline`, `PlaybackMode::{Once,Loop,LoopTag,AllFrames}`, `PlaybackPlan` (направления/повторы, ping-pong без дублей границ, авто-выбор тега по специфичности), `PlaybackSession` (монотонные часы `Clock`, скорость 0.05..=16, пауза/шаг/стоп, catch-up коалесинг, синхронизация таймлайна с сравнением `FrameId`), `neighbor_frames`/`FrameNavigator` (общий источник для onion skin), `export_sequence` (тайминги GIF/листа, предупреждения).
+- **Playback API и ViewState** — `playback_play` (`mode`, `tag_id`, `speed`, `start_frame_id`/`start_frame_index`, `subtags`→`UNSUPPORTED_PARAMETER`, resume из `Paused`, конфликт при `Playing`), `playback_pause`, `playback_stop`, `playback_step`, `playback_set_speed`, `playback_set_loop_mode`, `get_playback_state` (события `frame_changed`/`state_changed`/`finished` в ответах), `apply_view_intent` (zoom factor/delta/set/fit/pan, clamp 0.05..=64); runtime/ViewState привязаны к контексту и очищаются при закрытии документа/истечении TTL; `context.active_frame_id` синхронизируется с playback.
+- **Frame ops/теги/linked cels** — покрыты `create/duplicate/delete/reorder_frames`, `set_frame_duration(s)` (`all`/`range`/`items`), `create/update/delete_animation_tag`, `get_timeline`/`get_animation_info`/`get_frame_info`; исправлены copy-режимы `duplicate_frame`/`create_frame` (новый cel получает `ContentId` CoW-копии), linked cels разделяют только `ContentId` с CoW-разрывом только целевого cel’а, `continuous` слои дают linked cels в `duplicate_frame(mode=auto)`.
+- **Кэш рендера и `get_render_tiles`** — `PreviewTileCache` (отдельный budget/TTL 5000 мс, LRU, deps по всем кадрам для onion fail-safe, stats), `scene_token` (FNV-1a), `preview_options_hash`/`preview_token`, onion-рендер через preview-кэш без загрязнения scene-кэша; `get_render_tiles` (tiles ≤256 или region, `options`, staged overlay без записи в кэш, `scene_token`/`render_token`, `cache{scene,preview}`, `rgba_base64`), `render_cache_stats/limits`; committed-preview идёт через `RenderService`.
+- **Проверки** — **312 passed, 0 failed, 6 ignored** (`cargo test --workspace --all-targets --locked`); `fmt`/`clippy -D warnings`/`doc` зелёные; `pixora-archtests` **9/9**; `pixora-mcp` — **22 passed + 1 ignored** (срез P4 не расширялся, все `p4_*` зелёные); новые тесты: core `p5_animation` 6 + `p5_render_cache` 3; app `p5_render_api` 2, `p5_tools` 6, `p5_animation_api` 5, `p5_goldens` 3 (5 новых golden PNG `p5_*.png`); обновлены P3 parity eraser и golden `p3_spritesheet_frames.png`; ручные ignored-бенчмарки B5/B7/B9/B11 (`p5_benchmarks`, 15 замеров); подробности, ограничения и числа — в [`P5_CORE_REPORT.md`](Documentation/Implementation/P5_CORE_REPORT.md) и [`IADR-0006`](Documentation/Implementation/adr/IADR-0006-p5-tool-engine-animation-rendering-cache.md).
+
+## Что добавлено в P6
+
+- **`pixora-core::formats` (dependency-free, без `unsafe`):**
+  - `compression` — CRC32C/CRC32-IEEE/Adler32, детерминированный zlib-writer (stored DEFLATE-блоки RFC 1950) и полный inflate-reader (stored/fixed/dynamic Huffman) с лимитом вывода (`LIMIT_EXCEEDED`); проверен на реальных потоках `sample.aseprite`.
+  - `pixora` — `.pixora` v1.0: Header/Chunk records/TOC/Footer, CRC32C хранимого и распакованного payload, raw/zlib, чанки `META`/`DOCM`/`PLTE`/`PIXL` (тайлы 64×64, `empty_value`, только присутствующие тайлы, `pixelHash`)/`THMB`/`PREV`/`EXTN`; `DOCM` = канонический JSON `ModelIr` с палитрами в `PLTE`; строгий reader (границы/CRC/дубликаты/синглтоны/`tile_size`/`present_count`/PLTE-ссылки/неизвестные чанки/будущие версии); recovery-скан чанков при повреждённых TOC/footer с заменой недоступных `PIXL` пустым контентом (`RECOVERY_PARTIAL`/`CHUNK_CRC_MISMATCH`/`CONTENT_MISSING`); `MigrationRegistry` с миграцией `documentFormat 0→1` (`FORMAT_MIGRATED`); writer детерминирован (golden-байты `p6_fixture_rgba.pixora` / `p6_fixture_indexed.pixora`).
+  - `png` — reader color types 0/2/3/4/6, 8 бит + 1/2/4-bit gray/indexed, все 5 фильтров, `tRNS`, `tEXt`, CRC/лимиты/ошибки; 16-bit и Adam7 → `FORMAT_UNSUPPORTED`; writer RGBA8/RGB8/Indexed8+tRNS/Gray/GrayA8 (filter 0, stored zlib).
+  - `palette_codecs` — GPL/ACT/JASC-PAL/RIFF PAL/COL/HEX, probe по magic/расширению, round-trip, loss-warnings (`ALPHA_DROPPED`/`PALETTE_NAMES_DROPPED`), лимит 256.
+  - `spritesheet` — `horizontal`/`vertical`/`rows`/`columns`/`packed` (детерминированный shelf), padding/trim/extrude/scale/power_of_two/background/ignore_empty, JSON `hash`/`array` (`frames`, `meta.frameTags/layers/size/scale/format/image`).
+  - `gif` — GIF89a export: точная палитра при ≤ `max_colors` или median cut + `COLORS_REDUCED`, `auto`/`global`/`per_frame`, прозрачность (alpha<128), disposal 2/1, `NETSCAPE2.0` loop 0..65535, задержки `clamp(round(ms/10),1,65535)` + `GIF_DELAY_ROUNDED`, LZW-кодер/декодер; `parse_gif`/`DecodedGif` для верификации.
+  - `ase` — ASE import/export RGBA/Grayscale/Indexed, слои/группы (`child_level`), флаги/blend/UUID, raw/linked/zlib/tilemap cels (linked наследует placement/opacity цели; writer линкует только идентичные слой+контент+placement), палитры `0x2019` и старые `0x0004`/`0x0011` по кадрам, теги `0x2018`, user data `0x2020`, color profile `0x2007`, rawChunks для slices/tilesets/external/ICC; опции `keep_groups`/`import_tilemaps`/`preserve_indexed`/`allow_partial`/`skip_unsupported_layers`; проверен на `sample.aseprite`.
+- **FileService и API (`pixora-app`):**
+  - `files.rs` — `WorkspaceRoot`, относительные POSIX-пути, root-jail с canonicalize и проверкой симлинков, `read_file_limited` (`max_file_bytes`), `write_files_atomic` (temp в том же каталоге + backup/rollback, проверка `FILE_EXISTS` до записи, парная атомарная запись), FNV-1a fingerprint диска, `roots_json` без абсолютных путей; `PixoraApp::set_workspace_root`/`add_workspace_root`/`clear_workspace_roots`.
+  - `ops_files.rs` — `open_document` (probe `.pixora`/PNG/ASE; GIF/прочее → `FORMAT_UNSUPPORTED`; PNG/ASE/`.pixora` → `ModelIr`+`ContentStore`; remap всех ID, пересборка буферов в единую `TileArena`, валидация, `mark_saved`; `already_open`, `FILE_CHANGED_ON_DISK`, `allow_partial`/recovery, `bind_context`, события `DocumentOpened`/`WorkspaceChanged`), `save_document`/`save_document_as` (`.pixora`, `compression_level` 0..9, `include_thumbnails`/`include_preview`/`include_extn`, overwrite/self-overwrite, внешние изменения, `saved_revision`, событие `DocumentSaved`), `import_palette` (`new`/`replace_active`, probe, свободный кадр, `PALETTE_INDEX_REMAP_REQUIRED` для indexed, имена записей), `export_palette` (файл/артефакт), `list_roots`; `close_document(save=true)` сохраняет документ; `get_document_info.saved.saved_revision` заполняется.
+  - `ops_export.rs` — `export_png` (artifact/file, frame/region/scale/background, `rgba`/`rgb` + `TRANSPARENCY_DROPPED`, `grayscale` + `HUE_LOST`, `indexed` только для точного индексированного композита иначе `UNSUPPORTED_COLOR_MODE`, `auto` → RGBA8), `export_gif` (выбор кадров tag/frame_ids/frame_indices, направления/повторы тегов, `loop`, `scale`, `background`, палитры/квантование, лимит `max_gif_frames`), `export_spritesheet` (раскладки, padding/trim/extrude/scale/POT/background, `layer_id`, tag/frames-фильтры, JSON hash/array, artifact-bundle или атомарная пара файлов), `export_json_metadata` (схема 1.0, флаги, pretty/compact, лимиты), `export_ase` (roundtrip через `open_document`, резерв селекторов кадров → `UNSUPPORTED_PARAMETER`); все экспорты читают только committed snapshot и требуют scope `export`.
+  - `get_capabilities.operations` дополнен `open_document`, `save_document`, `save_document_as`, `export_png/gif/spritesheet/json_metadata/ase/palette`, `import_palette`; MCP-срез P4 (22 инструмента) не расширялся и остался зелёным.
+- **Тесты, golden, fuzz и бенчмарки:** core `p6_formats` (18), `p6_pixora` (14), `p6_ase` (11); app `p6_files` (9), `p6_export` (11); golden `.pixora` (`p6_fixture_rgba.pixora` 20 936 Б, `p6_fixture_indexed.pixora` 8 727 Б); детерминированный SplitMix64-fuzz для `.pixora`/PNG/GIF/ASE/палитр; ручные ignored-бенчмарки B1/B2/B3/B13 (`p6_benchmarks`, 15 замеров); **375 passed, 0 failed, 7 ignored**, archtests **9/9**, `pixora-mcp` — 22 passed + 1 ignored. Подробности и числа — в [`P6_CORE_REPORT.md`](Documentation/Implementation/P6_CORE_REPORT.md) и [`IADR-0007`](Documentation/Implementation/adr/IADR-0007-p6-file-format-engine-decisions.md).
+
+## Что добавлено в P7
+
+- **Полный каталог 59 инструментов** (`pixora-mcp/src/catalog.rs`): 55 инструментов ТЗ + `apply_operations`/`get_history`/`get_task_status`/`cancel_task` в порядке `14_MCP_TOOLS_SPECIFICATION.md` (`TOOL_ORDER`, `CATALOG_VERSION="p7-full-1"`), строгие JSON Schema 2020-12 с общими `$defs` (`Direction`, `task_id` у `begin_transaction`/`apply_operations`, `confirm` у условно-destructive), `outputSchema`, аннотации; фильтрация профилями: `viewer`/`--read-only` — 14 read-only, `artist` — 59, `exporter` — 19 (14 read + 5 `export_*`); пагинация `tools/list` 50/100 с `ttlMs`/`cacheScope`.
+- **Подтверждения (MRTR + политики):** статические destructive (`delete_layer`, `delete_frame`, `delete_selection_content`, `erase_area`, `remove_palette_color`) и условные (`open_document` с `options.allow_partial`/`recover_partial`, `close_document` с `discard=true`, `save_document`/`export_*` с `overwrite=true`); `confirm=true` не обходит `elicitation`; `explicit_arg` (включая `close_document` + `discard=true`), `deny`, `disabled`; адаптерные `confirm`/`background_task`/`background` не передаются в API условных инструментов; `open_document.options` валидируется whitelist’ом; `task_id` из аргументов попадает в `OriginMeta`.
+- **Rate limit и квоты:** запросы/с (`requests_per_second`) → JSON-RPC `-32000`/`RATE_LIMITED` (`retryable:true`, `retry_after_ms`); категории mutations/exports/previews в минуту → tool execution error `RATE_LIMITED` с деталями (отклонённый вызов не меняет документ); транспортный лимит в HTTP → `429` + `Retry-After`; окна по `app.now_ms()`, счётчики в экземпляре адаптера.
+- **Streamable HTTP (`pixora-mcp/src/http.rs`):** `HttpConfig`/`HttpRequest`/`HttpResponse`/`HttpServer`/`handle_http_request`; только `POST /mcp`; JSON или request-scoped SSE (`Accept: text/event-stream`, multi-output с progress, `subscriptions/listen` с ack и освобождением подписки); bearer constant-time (исключение — `server/discover` без токена), `Host`/`Origin` только loopback или явный allowlist, без CORS; проверка `MCP-Protocol-Version`/`Mcp-Method`/`Mcp-Name`; запрет `Mcp-Session-Id`/`Last-Event-ID`/GET; статусы 200/202/400/401/403/404/405/413/415/429/431; `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`; loopback TCP-сервер с таймаутами и лимитами тела/заголовков.
+- **CLI и workspace root:** `--transport stdio|http`, `--bind 127.0.0.1|[::1]`, `--port 0..65535`, `PIXORA_MCP_TOKEN` (≥32 символа, только env, не логируется), `--headless`, `--workspace <dir>` реально настраивает writable root через `PixoraApp::set_workspace_root`; `--attach`/`--instance`/`--legacy-compat 2025-11-25` явно отклоняются (см. ограничения).
+- **Archtest:** `std::net` разрешён только в `crates/pixora-mcp/src/http.rs`; запреты `pixora-core`, `std::fs`, `std::process::Command` и границы зависимостей крейтов сохранены (`pixora-archtests` 9/9 на момент P7; после P8 — 11/11).
+- **Тесты и B16:** `p7_catalog` (4: docs-as-code `14`/`15`, профили, пагинация), `p7_parity` (1: все 59 инструментов MCP ↔ API), `p7_security` (7: условные/статические подтверждения и политики, rate limits, path traversal/root-jail, scopes, prompt injection), `p7_http` (5: auth/заголовки/ошибки/SSE/429, реальный TCP, реальный процесс CLI HTTP), `p7_benchmarks` (ignored B16: direct API vs stdio vs HTTP, `tools/list` 59); обновлены `p4_protocol`/`p4_stdio`; **393 passed, 0 failed, 8 ignored**, `pixora-mcp` — 40 passed + 2 ignored. Числа B16 и ограничения — в [`P7_CORE_REPORT.md`](Documentation/Implementation/P7_CORE_REPORT.md) §5–6 и [`IADR-0008`](Documentation/Implementation/adr/IADR-0008-p7-full-mcp-decisions.md).
+
+## Что добавлено в P8
+
+- **`pixora-desktop` (границы):** новый workspace-крейт (`lib` + bin `pixora-desktop`), зависит только от `pixora-app` + `pixora-observability` (dev — `pixora-testkit`), без внешних крейтов, `unsafe`, `pixora-core`/`pixora-mcp` и `std::process::Command` в `src`; archtests +2 (11/11).
+- **Application Shell + reducer:** `DesktopApp` поверх `PixoraApp` (ui-principal `ui_desktop`, подписка на события, tasks/playback polling); `UiState`/`UiSettings`/`ViewState`/`ToolOptions`/`DocumentTab`/`Toast`/`DialogState`/`AiState`/`QueryCounters`; `load_document` + инкрементальный `refresh_after_commit` (пиксельные коммиты не перечитывают layers/timeline, структурные/метаданные/теги обновляют нужные панели, `TransactionCommitted` без `dirty` дедуплицируется по ревизии); каталог команд и шорткаты (12 инструментов + меню/история/playback), тосты с локализацией ошибок по кодам, стартовый экран и File Browser по workspace roots.
+- **Canvas View (CPU):** `TileCache` (клиентский LRU 24 МиБ, ключ с render-token, инвалидация document/frame/region, `retain_frames`, stats); `compose_viewport` (checkerboard, source-over nearest-neighbor, сетка, пунктирное выделение, ToolPreview, курсор кисти, AI staged-рамка); PNG через `encode_png_rgba`; `render_canvas` с протоколом `tiles_valid` (pan/zoom по кэшу — 0 вызовов `get_render_tiles`; после событий — probe одного тайла; pan в новые тайлы — только недостающие); SPA учитывает `devicePixelRatio`.
+- **Input System + инструменты:** pointer down/move/up/cancel → `begin_tool_session`/`tool_pointer`/`tool_end`/`tool_cancel` для всех 12 инструментов; Tool Options (size/opacity/ink/brush shape/selection op/move mode/tolerance/contiguous/sample merged); eyedropper обновляет FG; zoom сохраняет точку под якорем и вызывает `apply_view_intent`; Escape/`pointer_cancel` откатывают жест.
+- **Панели и диалоги:** Layers (create image/group, select, rename, visibility, lock, opacity, blend, move, delete с подтверждением), Timeline (frames create/duplicate/delete/duration/select, теги create/update/delete, cel-сетка, playback play/pause/stop/step/speed/mode, onion skin в `get_render_tiles`), Palette (свотчи, FG/BG, swap, add/set/remove, create palette), Properties, Status Bar; диалоги new/open/save-as/export (PNG/GIF/Sprite Sheet/JSON/ASE + preview)/settings/confirm/recovery (пустой журнал v1.0); темы dark/light/system + high contrast + reduce motion; ru/en; aria/focus.
+- **AI Activity/lease/takeover/staged preview:** lease читается из `get_document_info.lease.holder`; при AI lease редактирование/undo/redo/save блокируются `WRITE_LEASE_HELD` (retryable, с локализованным тостом), баннер и кнопки Take over / Staged preview / Undo AI; `takeover` → `revoke_write_lease` (`LEASE_REVOKED` для агента); staged preview — через новый `PixoraApp::read_view_scoped` + `include_staged=true` только для `PrincipalKind::Ui` (read-only; owner-only запись и `TRANSACTION_NOT_OWNER` для MCP сохранены), staged-тайлы и magenta-рамка на Canvas; `undo_ai` только для верхней записи `origin.kind="mcp"`; `cancel_task`/`ai.stop_task`, recent AI actions, сброс staged при commit/rollback/expiry/takeover.
+- **Loopback web-shell + CLI:** `WebServer` только `127.0.0.1`/`[::1]`; `Host`/`Origin` только loopback; `/api/*` только POST с ровно одним `X-Pixora-Token` (constant-time, токен в `#token=...` fragment, query игнорируется); лимиты тела/заголовков; статусы 200/204/400/401/403/404/405/413/415/431; `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, без CORS; встроенная SPA `app.html` (canvas `<img>`, панели, модальные диалоги, polling); CLI `pixora-desktop [--workspace] [--bind] [--port] [--token] [--log-level] [--version] [--help]`.
+- **Тесты, golden, B10/B12:** `pixora-desktop` — 24 passed + 1 ignored (`web.rs` 2, `p8_shell` 6, `p8_canvas` 4, `p8_tools_parity` 4, `p8_ai_activity` 2, `p8_dialogs_web` 3, `p8_goldens` 3, `p8_benchmarks` ignored); golden PNG `p8_canvas_scene.png`, `p8_canvas_overlays.png`, `p8_canvas_ai_staged.png`; B10/B12 smoke-числа — в [`P8_CORE_REPORT.md`](Documentation/Implementation/P8_CORE_REPORT.md) §6; всего по workspace **419 passed, 0 failed, 9 ignored**, archtests **11/11**, `scripts/check.ps1` — **All checks passed**. Краткое руководство — [`P8_USER_GUIDE.md`](Documentation/Implementation/P8_USER_GUIDE.md), решения/ограничения — [`IADR-0009`](Documentation/Implementation/adr/IADR-0009-p8-desktop-ui-decisions.md).
+
+## Что добавлено в P9
+
+- **Attached AppHost RPC (Desktop ↔ MCP):** новый `crates/pixora-desktop/src/attached_rpc.rs` — loopback-only (`127.0.0.1:0`) JSON-lines TCP endpoint, discovery-файл `pixora-attach/1` в `<temp>/pixora-desktop/instances` (override `PIXORA_DESKTOP_INSTANCE_DIR`) с per-run 64-hex токеном (атомарная запись, удаление при `Drop`), запросы `{id, token, action:"now"|"execute", operation?, params?, options?}` / ответы `{id, ok, result?|error?, server_time_ms}`; принимаются только principal `kind="mcp"`, `lease:revoke` запрещён, токен сравнивается constant-time (неверный → `UNAUTHORIZED`), лимит строки 16 МиБ, таймауты 60 с. `WebServer::bind_with_options`/`bind_loopback_with_attached` + `attached_info()`; `DesktopApp::set_mcp_attach_info` кладёт в snapshot безопасный `mcp_attach {enabled, protocol, instance_id, endpoint, attach_command}` без токена; SPA Settings показывает Attached AppHost; CLI Desktop включает attached RPC по умолчанию (`--no-mcp-attach` отключает) и печатает вторую строку `Pixora Desktop MCP attach: pixora-mcp --attach <instance_id>`.
+- **`pixora-mcp --attach`:** новый `crates/pixora-mcp/src/attached.rs` — `AttachedClient`/`AttachedInstance`, resolution `auto`/`latest`/instance id/путь к discovery JSON, проверка loopback-адреса/протокола/размера файла, handshake `now`, сериализация `CallOptions` (`principal`, `origin`, `transaction_id`, `expected_revision`, `idempotency_key`, `context_id`, `timeout_ms`), при обрыве API-envelope `ATTACHED_UNAVAILABLE` (`retryable:true`); `McpServer` хранит backend `Local(Box<PixoraApp>) | Attached(Box<AttachedClient>)` (`attached_with_logger`/`attached_with_secret_and_logger`/`is_attached`, `app()`/`app_mut()` только для локального); CLI `--attach <instance-id|auto|discovery.json>` и алиас `--instance`, конфликты с `--headless`/`--workspace` отклоняются, в `server_started` логируются `attached=true`/`instance_id` без токена. Archtest-исключения: `std::net` в `pixora-mcp/src/http.rs` + `attached.rs`, `std::fs` только в `attached.rs`; остальные запреты и границы крейтов сохранены.
+- **Crash-recovery journal:** `HistoryEngine::mark_unsaved()` в ядре; `crates/pixora-app/src/recovery.rs` + хуки в `app.rs`/`ops_transactions.rs`/`ops_files.rs`/`ops_document.rs`: `PixoraApp::enable_recovery_journal(dir)` (по умолчанию выключен для embedded, включён в CLI Desktop), атомарные `<doc_id>.pixora`-снимок (без preview/thumbnail, с EXTN) + `<doc_id>.json` sidecar на каждый commit/undo/redo при `is_modified()`, удаление записи при save/close/discard/undo к сохранённому baseline, очистка `*.tmp`; операции `recovery_list`/`recovery_restore`/`recovery_discard` (в `OPERATIONS`/`get_capabilities`), валидация `entry_id` `[A-Za-z0-9_-]{1,128}` (path traversal → `INVALID_ARGUMENT`), restore создаёт новый unsaved-документ (`saved_revision=null`, свежая история, без привязки к файлу; исходный файл не перезаписывается) и заменяет старую запись новой под новым `document_id`. Desktop: `enable_recovery_journal`/`recovery_enabled`/`recovery_list`/`recovery_restore`/`recovery_discard`, поле `recovery` в snapshot, web endpoints `recovery/list|restore|discard`, диалог **Recovery** (кнопка **Help** в меню) со списком записей и кнопками Restore/Discard (i18n `dialog.recovery_title`, `action.restore`, `action.discard`), CLI `--recovery-dir`/`PIXORA_RECOVERY_DIR` (по умолчанию `<temp>/pixora-desktop/recovery`).
+- **Приёмка S01–S28 и тесты:** [`P9_ACCEPTANCE_MATRIX.md`](Documentation/Implementation/P9_ACCEPTANCE_MATRIX.md) — 28/28 сценариев с явным маппингом на тесты/наборы; новые наборы: `p9_acceptance.rs` (6: S01, S02, S06, S22, S25, S26), `p9_recovery.rs` (2), `p9_soak.rs` (1: 350 детерминированных шагов draw/undo/redo против эталонной модели + save/reopen), `p9_attached.rs` (1: реальный процесс `pixora-mcp --attach` с mock AppHost), `p9_hardening.rs` (1: кэш `tools/list`), `p9_attached_rpc.rs` (1: discovery/токен/principal/shared state/cleanup), `p9_recovery_ui.rs` (1: Desktop recovery restore/discard/render); обновлён `p4_stdio.rs`; выполнен ручной E2E на реальных процессах Desktop + `pixora-mcp --attach auto` (создание документа, lease/`WRITE_LEASE_HELD` в UI, takeover через web API, `LEASE_REVOKED` для агента, новый commit с общей ревизией, save в workspace root).
+- **Производительность (B10, B16):** `compose_viewport` предвычисляет nearest-neighbor колонки/строки на тайл и использует быстрый путь source-over для `alpha=255` (golden-пиксели не изменились); в debug-профиле compose 512×512 с оверлеями 37.8→29.6 мс (−22%), cached pan 33.2→29.0 мс (−13%), cached zoom 38.7→28.6 мс (−26%); B12 (preview 35.99 мс, export PNG 40.82 мс, staged preview 79.48 мс) не менялся. `McpServer::tools_list_cache` кэширует страницы `tools/list` по `(scope_hash, cursor)` без кэширования ошибок курсора. Числа и остаточные ограничения — в [`P9_CORE_REPORT.md`](Documentation/Implementation/P9_CORE_REPORT.md) §1.4/§5.
+- **Поставка и документация:** `scripts/package.ps1` и `scripts/package.sh` собирают `dist/pixora-<version>-<os>-<arch>/` (`pixora-desktop`, `pixora-mcp`, README, P8_USER_GUIDE, P9_RELEASE_GUIDE, P9_CORE_REPORT, IADR-0010, `SHA256SUMS.txt`) и проверяют `--version` упакованных бинарей; собраны `P9_PLAN.md`, `P9_CORE_REPORT.md`, `P9_ACCEPTANCE_MATRIX.md`, `P9_RELEASE_GUIDE.md`, `IADR-0010`; обновлены `P8_USER_GUIDE.md`, [`Documentation/Implementation/README.md`](Documentation/Implementation/README.md) и этот README. Итоговые проверки: **432 passed, 0 failed, 9 ignored** (`cargo test --workspace --all-targets --locked`), `fmt`/`clippy -D warnings`/`doc`/`scripts/check.ps1` зелёные, archtests **11/11**, packaging smoke и `SHA256SUMS.txt` проверены.
+
+## Что добавлено в P10 (post-1.0)
+
+- **Нативное окно ОС (`pixora-desktop-native`):** новый адаптерный крейт `crates/pixora-adapter-native` на `wry 0.58` + `tao 0.38` (Windows WebView2, macOS WKWebView, Linux WebKitGTK через `build_gtk`) поверх существующего `pixora-desktop`: создаёт `DesktopApp`/`WebServer` (loopback, attached RPC, recovery journal), поднимает сервер в фоновом потоке (`WebServer::serve_until(stop)`), открывает окно «Pixora Desktop» (1440×900, минимум 800×600) с SPA внутри нативного WebView; навигация ограничена origin loopback-сервера и `about:blank`, новые окна запрещены, autofill/hotkeys zoom отключены; закрытие окна останавливает сервер и штатно удаляет discovery-файл attached RPC. CLI: `--workspace`, `--bind`, `--port`, `--token`, `--no-mcp-attach`, `--recovery-dir`, `--version`, `--help`. Внешние зависимости изолированы в `pixora-adapter-native`; `pixora-core`/`pixora-app`/`pixora-mcp`/`pixora-desktop` остаются без внешних крейтов, `#![forbid(unsafe_code)]` сохранён во всех собственных крейтах. Archtest `native_crate_isolates_external_window_deps_and_stays_safe` (archtests **12/12**); 3 unit-теста в `pixora-adapter-native`. Ручная проверка Windows: окно открывается (WebView2-процессы запущены), `GET /` → `HTTP 200`, закрытие окна → exit 0 и удаление discovery-файла. Решения — [`IADR-0012`](Documentation/Implementation/adr/IADR-0012-p10-native-window-adapter.md).
+- **App-mode окно (`pixora-desktop --app-window`):** `crates/pixora-desktop/src/app_window.rs` — поиск Chromium (Edge → Chrome → Chromium; `PIXORA_DESKTOP_BROWSER`, `PIXORA_DESKTOP_APP_PROFILE_DIR`) и запуск `--app=<loopback-url>` с выделенным профилем; fallback с предупреждением, если браузер не найден; без флага поведение 1.0 не меняется. Archtest разрешает `process::Command` только в `app_window.rs`; тесты `p10_app_window.rs` (3) + unit (3).
+- **Проверки и поставка:** `scripts/check.ps1` — **All checks passed**; `cargo test --workspace --all-targets --locked` — **442 passed, 0 failed, 9 ignored** (63 сьюта); archtests **12/12**; `cargo doc` без ошибок; CI дополнен установкой Linux WebKitGTK/GTK-пакетов; `scripts/package.ps1`/`package.sh` собирают `pixora-desktop`, `pixora-desktop-native`, `pixora-mcp`, кладут в бандл три бинаря + `P10_PLAN.md`/`IADR-0011`/`IADR-0012` и проверяют `--version` всех трёх; `SHA256SUMS.txt` сверен.
+
+## Остаточные ограничения (Pixora 1.0 + P10)
+
+- **P10:** нативное окно использует системный WebView (WebView2 Runtime на Windows — входит в Windows 10/11 с Edge; WKWebView на macOS; WebKitGTK на Linux), а не собственный GPU-UI (вариант C `IADR-0011` не реализовывался); Linux/macOS-рантайм нативного окна локально не проверялся (Windows-прогон + CI-сборка); `pixora-desktop-native.exe` — console-subsystem (при запуске из Проводника может появиться окно консоли; скрытие консоли/иконка/единый экземпляр — последующая полировка); сборка `pixora-adapter-native` требует crates.io (или кэша/вендоринга) и GTK/WebKitGTK-пакетов на Linux; `--app-window` требует установленный Chromium. См. [`IADR-0012`](Documentation/Implementation/adr/IADR-0012-p10-native-window-adapter.md) §3.
+- **P9 (зафиксированы в [`P9_CORE_REPORT.md`](Documentation/Implementation/P9_CORE_REPORT.md) §5 и [`IADR-0010`](Documentation/Implementation/adr/IADR-0010-p9-integration-hardening-release.md) §3):** attached RPC — loopback TCP JSON-lines + discovery-файл с per-run токеном в пользовательском temp-каталоге (не named pipe/UDS; stale-файл после аварийного завершения безвреден, `auto` его пропускает); централизованного rate limit между несколькими attached-клиентами нет (per-instance лимиты адаптера + API-политика); recovery journal хранит один последний снимок на документ без WAL/поколений и троттлинга, каталог принадлежит одному AppHost, восстановленный документ не наследует `source_path`; релизный бандл переносимый и **unsigned** (без ОС-инсталлятора и код-подписи) — проверяйте `SHA256SUMS.txt`; автоматизированный браузерный E2E smoke отсутствует (Desktop — loopback web-shell + нативное WebView-окно P10; проверяются handler/TCP/CLI/SPA-контракт, golden Canvas и ручной E2E); реальный LZ77/fixed-Huffman DEFLATE-кодер не реализован (`.pixora`/PNG на stored-блоках — файлы крупнее, B2/B13 — post-1.0); PNG/превью-B12 остаются CPU и в debug дают десятки мс на кадр; из оптимизаций B1–B17 в P9 выполнены B10 и B16, остальное — закрытые ранее пункты или post-1.0 (`GroupTileCache`, параллельная/потоковая сборка форматов, PNG 16-bit/Adam7, GIF dither/diff-кадры, ASE userData/slices export, `pressure_size`).
+- **MCP — ограничения P7 (сохраняются):** legacy-слой `2025-11-25` выключен (флаг возвращает ошибку); фоновые Tasks для `open_document`/`save_document`/`export_*` не создаются (API P6 синхронный, поля `background_task`/`background` принимаются и снимаются; `CreateTaskResult` работает для `apply_operations(background=true)`); HTTP Streamable — request-scoped SSE и однопоточный (долгоживущие потоки/параллельные соединения не поддерживаются); условные подтверждения консервативнее `16` §4.1 (проверяются по аргументам, без чтения ФС/состояния документа); rate limiter локальный для экземпляра. См. [`P7_CORE_REPORT.md`](Documentation/Implementation/P7_CORE_REPORT.md) §5.
+- **Desktop UI — ограничения P8 (сохраняются):** эвристика инкрементальности по `dirty` (комбинированный коммит «пиксели + свойства слоя» может обновить панель слоёв позже); минимальная виртуализация списков и штатные IME/drag-and-drop браузера. См. [`P8_CORE_REPORT.md`](Documentation/Implementation/P8_CORE_REPORT.md) §5 и [`IADR-0009`](Documentation/Implementation/adr/IADR-0009-p8-desktop-ui-decisions.md).
+- **Ограничения P6:** синхронные импорт/экспорт без фоновых задач/прогресса/`CANCELLED`/`meta.task_id`; документы/история/артефакты/аудит in-memory (между перезапусками переносится только сохранённый `.pixora`-файл; дискового Artifact Store и autosave/recovery journal нет); GIF только экспорт; PNG без 16-bit/Adam7; `.pixora` recovery только при `allow_partial=true` и целых `META`/`DOCM`; ASE tilemap-слои не рендерятся и не экспортируются без `skip_unsupported_layers`, `clipping`/userData/slices не реэкспортируются; явный `export_png(indexed)` при неточном композите → `UNSUPPORTED_COLOR_MODE`. См. [`P6_CORE_REPORT.md`](Documentation/Implementation/P6_CORE_REPORT.md) §5.
+- **Ограничения P5 (сохраняются):** staged-тайлы не кэшируются; preview-кэш консервативно инвалидируется при structural/palette/multi-frame изменениях; `apply_view_intent.fit` — базовый zoom=1/pan=0 без реального viewport; playback-события не публикуются в `EventBus`; `delta` трактуется как двоичный exponent (`2^delta`). См. [`P5_CORE_REPORT.md`](Documentation/Implementation/P5_CORE_REPORT.md) §5.
+
+---
+
+## Лицензия
+
+Исходный код и документация Pixora доступны под двойной лицензией **MIT OR Apache-2.0**:
+
+- [`LICENSE-MIT`](LICENSE-MIT) — лицензия MIT;
+- [`LICENSE-APACHE`](LICENSE-APACHE) — Apache License 2.0.
+
+Вы можете использовать проект на условиях любой из этих лицензий по своему выбору. Если вы используете внешние зависимости, они распространяются на собственных условиях (см. их манифесты и `Cargo.lock`).

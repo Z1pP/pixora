@@ -1,0 +1,68 @@
+flowchart TB
+    subgraph EXTERNAL["Внешние участники"]
+        USER["Пользователь"]
+        AGENT["AI-агент / MCP Host"]
+        FS["Файловая система (workspace roots)"]
+    end
+
+    subgraph DESKTOP["Pixora Desktop (процесс UI)"]
+        UI["Desktop UI<br/>Canvas · Панели · Timeline · AI Activity"]
+        subgraph APPHOST["Pixora.AppHost (in-process)"]
+            API["Pixora Application API<br/>Command · Query · Preview · Subscription · Tasks · Workspace · Interactive"]
+            MGMT["TransactionManager · Policy/Principals · TaskManager · EventBus · Audit · Artifact Store"]
+            subgraph CORE["Pixora Core (headless)"]
+                DOC["Document System"]
+                PIX["Pixel Engine"]
+                REN["Rendering Engine"]
+                LAY["Layer System"]
+                ANIM["Animation Engine"]
+                TOOL["Tool Engine"]
+                HIST["History Engine"]
+                COLOR["Color Management"]
+                FMT["File Format Engine"]
+            end
+            HTTPMCP["Встроенный loopback MCP endpoint (опция, POST /mcp)"]
+        end
+    end
+
+    subgraph ADAPTER["pixora-mcp (тонкий адаптер, отдельный процесс)"]
+        TRANS["Транспорты<br/>stdio · loopback Streamable HTTP"]
+        PROT["Протокол MCP 2026-07-28<br/>discover · tools · resources · prompts · subscriptions · MRTR · Tasks"]
+        POL["Policy<br/>Principal · scopes · rate limits · подтверждения · audit"]
+        MAP["Маппинг MCP ↔ Application API<br/>(без графической логики)"]
+    end
+
+    LEGACY["Legacy compatibility shim 2025-11-25 (опция, выключен по умолчанию)"]
+
+    USER --> UI
+    UI -->|"in-process Application API"| API
+    API <-->|"события / render tiles (подписки)"| UI
+
+    AGENT -->|"MCP (JSON-RPC 2.0)"| TRANS
+    TRANS --> PROT --> POL --> MAP
+
+    MAP -.->|"attached: локальный RPC (per-user токен/ACL)"| APPHOST
+    MAP -.->|"headless: встроенный AppHost"| APPHOST
+
+    AGENT -.->|"Streamable HTTP (loopback, bearer)"| HTTPMCP
+    HTTPMCP --> API
+    TRANS -.->|"опционально"| LEGACY
+    LEGACY -.-> PROT
+
+    MGMT --> CORE
+    API --> MGMT
+    UI -.->|"опционально: локальный HTTP endpoint"| HTTPMCP
+
+    FMT -->|"только через WorkspaceRoot grants"| FS
+    DOC --> PIX
+    REN --> DOC
+    REN --> PIX
+    REN --> COLOR
+    LAY --> DOC
+    ANIM --> DOC
+    TOOL --> PIX
+    TOOL --> DOC
+    HIST --> PIX
+    FMT --> DOC
+    FMT --> PIX
+    FMT --> COLOR

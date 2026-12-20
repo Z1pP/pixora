@@ -1,0 +1,64 @@
+flowchart TB
+    subgraph DATA["Данные анимации (Document System)"]
+        FRAMES["Sprite.frames[] — упорядоченный список Frame {id, durationMs 1..65535}"]
+        CELS["Cel (LayerId, FrameId) → contentId + placement (x,y,opacity,zIndex)"]
+        TAGS["FrameTag {startFrameId, endFrameId, direction, repeat, color}"]
+        LINK["duplicate_frame: copy | link | auto<br/>link → общий contentId, placement независим"]
+    end
+
+    subgraph EDIT["Редактирование (транзакции / история)"]
+        OPS["create_frame · duplicate_frame · delete_frame · reorder_frames<br/>set_frame_duration(s) · create/update/delete_animation_tag"]
+        TAGRULE["Правила тегов:<br/>внутренний кадр → диапазон сужается<br/>удалённая граница → сдвиг к ближайшему внутри<br/>пустой диапазон → тег удаляется<br/>reorder ломает порядок → TAG_RANGE_INVALID / normalize_tags"]
+    end
+    OPS --> FRAMES
+    OPS --> CELS
+    OPS --> TAGS
+    OPS --- TAGRULE
+
+    subgraph PLANNER["PlaybackPlanner (чистая функция, без часов/UI)"]
+        MODE["Режим: once | loop | loop_tag | all_frames<br/>Активный диапазон: весь спрайт или тег"]
+        DIR["Направление: forward | reverse | ping_pong | ping_pong_reverse"]
+        NEXT["next(state) → PlaybackStep {nextFrameId, nextDirection, events[]}"]
+        REP["repeat: 0 = бесконечно (playback); N = число циклов<br/>вложенные subtags в v1.0 не поддерживаются"]
+        MODE --> DIR --> NEXT
+        REP --> NEXT
+    end
+
+    subgraph SESSION["PlaybackSession (драйвер, порт Clock/Scheduler)"]
+        STATE["PlaybackState {status, mode, speed, currentFrameId, direction, tagStack}"]
+        TICK["tick()/таймер: накопление времени, догоняющие шаги (лимит),<br/>FrameChanged / Finished"]
+        EVENTS["События: FrameChanged · StateChanged · Finished"]
+        APPLY["Изменение длительности/удаление кадра/тега во время playback →<br/>пересчёт, переход к валидному кадру (timeline_changed)"]
+        STATE --> TICK --> EVENTS
+        APPLY --> STATE
+    end
+
+    NEXT --> TICK
+    FRAMES --> MODE
+    TAGS --> MODE
+
+    subgraph VIEW["View / Preview"]
+        CUR["currentFrame — view-state клиента (UI/контекст), не поле Document"]
+        RENDER["Rendering Engine: рендер кадра + onion skin"]
+        ONION["Onion skin options: enabled, merge|red_blue_tint,<br/>behind|in_front, prev/next ≤ 8, opacityBase 68, opacityStep 28,<br/>loopTag, currentLayerOnly"]
+        ONIONV["opacity_k = clamp(opacityBase - opacityStep*(k-1), 0, 255)<br/>выбор соседей по оси кадров/в пределах тега"]
+    end
+    EVENTS --> CUR --> RENDER
+    ONION --> ONIONV --> RENDER
+    RENDER --> CANVAS["Canvas View / Preview PNG / staged preview"]
+
+    subgraph EXPORT["Детерминированный экспорт (без таймера)"]
+        SEQ["iterateFrames(выбор кадров / тег / direction / use_tag_repeat) →<br/>(frameId, durationMs)"]
+        GIF["export_gif: delay_cs = clamp(round(durationMs/10),1,65535); loop явный;<br/>repeat=0 при use_tag_repeat → один проход + TAG_REPEAT_ZERO_AS_ONE"]
+        SHEET["export_spritesheet: frames[].duration; meta.frameTags"]
+    end
+    FRAMES --> SEQ
+    TAGS --> SEQ
+    SEQ --> GIF
+    SEQ --> SHEET
+    RENDER --> EXPORT
+
+    subgraph NO_MUTATE["Инвариант"]
+        INV["Playback и onion skin НЕ мутируют Document/историю/revision"]
+    end
+    TICK -.-> INV

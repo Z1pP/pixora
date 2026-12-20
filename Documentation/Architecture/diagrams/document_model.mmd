@@ -1,0 +1,181 @@
+classDiagram
+    direction LR
+
+    class Document {
+        +DocumentId id
+        +uint64 revision
+        +DocumentSettings settings
+        +DocumentMetadata metadata
+        +savedState
+        +writeLease
+    }
+
+    class Sprite {
+        +CanvasSpec canvas
+        +ColorMode colorMode
+        +ColorSpace colorSpace
+        +Layer[] layers
+        +Frame[] frames
+        +FrameTag[] tags
+        +PaletteSet paletteSet
+        +Assets assets
+        +GridSpec grid
+    }
+
+    class CanvasSpec {
+        +uint32 width
+        +uint32 height
+        +PixelRatio pixelRatio
+        +BackgroundPreference backgroundPreference
+    }
+
+    class Layer {
+        +LayerId id
+        +LayerId parentId
+        +LayerKind kind
+        +string name
+        +int order
+        +LayerFlags flags
+        +uint8 opacity
+        +BlendMode blendMode
+        +bool clipping
+        +json userData
+    }
+
+    class LayerFlags {
+        +bool visible
+        +bool locked
+        +bool background
+        +bool continuous
+        +bool collapsed
+    }
+
+    class Frame {
+        +FrameId id
+        +uint16 durationMs
+    }
+
+    class Cel {
+        +LayerId layerId
+        +FrameId frameId
+        +ContentId contentId
+        +int32 x
+        +int32 y
+        +uint8 opacity
+        +int32 zIndex
+    }
+
+    class CelContent {
+        +ContentId id
+        +PixelFormat format
+        +uint32 width
+        +uint32 height
+        +PixelBuffer buffer
+    }
+
+    class PixelBuffer {
+        +PixelFormat format
+        +uint32 width
+        +uint32 height
+        +SparseTileMap tiles
+    }
+
+    class Tile {
+        +uint16 width
+        +uint16 height
+        +bytes data
+    }
+
+    class FrameTag {
+        +TagId id
+        +string name
+        +FrameId startFrameId
+        +FrameId endFrameId
+        +TagDirection direction
+        +uint16 repeat
+        +string color
+        +json userData
+    }
+
+    class PaletteSet {
+        +Palette[] palettes
+        +PaletteId activePaletteId
+    }
+
+    class Palette {
+        +PaletteId id
+        +FrameId frameId
+        +PaletteEntry[] entries
+        +string name
+        +string source
+        +int transparentIndex
+    }
+
+    class PaletteEntry {
+        +RGBA8 color
+        +string name
+    }
+
+    class Selection {
+        +BitMask mask
+        +Rect bounds
+        +uint64 maskRevision
+    }
+
+    class HistoryEntry {
+        +string id
+        +string parentId
+        +string label
+        +Origin origin
+        +Change[] changes
+        +uint64 revisionAfter
+    }
+
+    class Transaction {
+        +string id
+        +uint64 baseRevision
+        +string state
+        +string ownerPrincipalId
+        +datetime expiresAt
+        +string label
+    }
+
+    class TileRef {
+        <<immutable>>
+    }
+
+    Document "1" *-- "1" Sprite : владеет
+    Document "1" *-- "1" Selection : владеет
+    Document "1" *-- "1" DocumentSettings : владеет
+    Document "1" *-- "1" DocumentMetadata : владеет
+    Document "1" ..> "*" HistoryEntry : runtime история
+    Document "1" ..> "0..1" Transaction : runtime lease
+
+    Sprite "1" *-- "1" CanvasSpec : владеет
+    Sprite "1" *-- "1..*" Frame : упорядоченные
+    Sprite "1" *-- "*" Layer : дерево через parentId
+    Sprite "1" *-- "*" FrameTag : владеет
+    Sprite "1" *-- "1" PaletteSet : владеет
+
+    Layer "1" *-- "0..*" Cel : по frameId
+    Layer "1" *-- "0..1" LayerFlags : flags
+    Layer "1" ..> "0..1" Layer : parentId
+
+    Frame "1" ..> "0..*" Cel : frameId
+    Cel "*" ..> "1" CelContent : contentId
+    CelContent "1" *-- "1" PixelBuffer : buffer
+    PixelBuffer "1" o-- "0..*" TileRef : tiles
+    TileRef "1" ..> "1" Tile : immutable
+
+    FrameTag "*" ..> "1" Frame : startFrameId/endFrameId
+
+    PaletteSet "1" *-- "1..*" Palette : палитры по кадрам
+    Palette "1" *-- "1..256" PaletteEntry : entries
+    Palette "*" ..> "1" Frame : frameId
+
+    HistoryEntry "1" ..> "0..*" HistoryEntry : parentId
+    Transaction "1" ..> "1" Document : блокирует запись
+
+    note for Cel "Placement (x, y, opacity, zIndex) принадлежит cel; linked cels разделяют только contentId"
+    note for CelContent "Иммутабелен после публикации; linked cels и история удерживают contentId"
+    note for FrameTag "Границы включительны; startIndex <= endIndex в текущем порядке frames[]"

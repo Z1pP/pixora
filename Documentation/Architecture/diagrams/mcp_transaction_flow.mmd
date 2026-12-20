@@ -1,0 +1,89 @@
+sequenceDiagram
+    autonumber
+    actor U as Пользователь (Desktop UI)
+    participant H as MCP Host / AI Agent
+    participant M as pixora-mcp (adapter)
+    participant A as Pixora.AppHost (Application API)
+    participant C as Core (Transactions · Tools · History · Render)
+    participant R as MCP Resources / Subscriptions
+
+    H->>M: tools/call create_document
+    M->>A: create_document (principal: mcp_agent)
+    A->>C: build Document (revision=1, layer Layer 1, frame 0)
+    C-->>A: document_id=doc_..., revision=1, undo_entry_id=null
+    A-->>M: ResultEnvelope ok
+    M-->>H: CallToolResult (text+structuredContent, document_id)
+    A--)U: WorkspaceChanged / DocumentCreated (новая вкладка)
+
+    H->>M: tools/call begin_transaction (document_id, label="AI: create hero idle animation", expected_revision=1, ttl_ms=300000)
+    M->>A: begin_transaction
+    A->>C: TransactionManager.begin: lease (holder_kind=mcp, expires_at)
+    C-->>A: transaction_id=tx_..., base_revision=1
+    A--)U: TransactionStarted / DocumentLeaseChanged (баннер "AI редактирует документ")
+    A-->>M: ok {transaction_id, base_revision, expires_at, lease}
+    M-->>H: structuredContent
+
+    rect rgb(240, 246, 255)
+    Note over H,R: Серия staged-операций (десятки/сотни вызовов) в overlay
+    H->>M: create_layer / draw_line / fill_area / draw_polygon ... (transaction_id)
+    M->>A: execute(op, params + transaction_id)
+    A->>C: validate · lease check · ToolEngine → PixelDraft → ChangeSet → overlay (read-your-writes)
+    C-->>A: staged changes (mainline не изменён)
+    A--)U: TransactionStaged (сводка: operations_count, затронутые слои/кадры)
+    A-->>M: ok (meta.revision = base_revision, meta.transaction_id)
+    M-->>H: structuredContent
+
+    H->>M: tools/call get_document_preview (target="frame", frame_index=0, scale=4, transaction_id)
+    M->>A: get_document_preview + transaction_id
+    A->>C: render staged snapshot (baseSnapshot + overlay) → PNG
+    C-->>A: PNG bytes (staged=true, revision=base_revision)
+    A-->>M: preview {bytes_base64, width, height, effective_scale, staged:true}
+    M-->>H: image/png content + structuredContent + resource_link (artifact)
+    end
+
+    alt Ошибка операции в транзакции
+        H->>M: tools/call (операция завершилась ошибкой, isError:true, code)
+        M->>A: rollback_transaction (transaction_id)
+        A->>C: discard overlay · release lease
+        A--)U: TransactionRolledBack / DocumentLeaseChanged (баннер снят)
+        A-->>M: ok {rolled_back:true, revision=1}
+    else Успешное завершение
+        H->>M: tools/call commit_transaction (transaction_id, expected_revision=1, label)
+        M->>A: commit_transaction
+        A->>C: validate invariants · DocumentMutator.apply(overlay)
+        C-->>A: revision=2 · одна HistoryEntry undo_1 (Change[] base→final, origin=mcp, task_id?, label) · invalidate dirty caches
+        A--)U: DocumentCommitted (revision=2, dirty, undo_entry_id=undo_1) + TransactionCommitted
+        A--)R: resources/updated (summary/layers/timeline/palette/preview/history)
+        A-->>M: ok {revision:2, undo_entry_id:undo_1, summary, no_change:false}
+        M-->>H: structuredContent
+        U->>A: UI обновляет холст/панели/Timeline инкрементально (AI Activity: "AI: ...")
+    end
+
+    opt Экспорт после commit (long-running → Task)
+        H->>M: tools/call export_spritesheet (tag_id, ...)
+        M->>A: export_spritesheet (background=true?)
+        A-->>M: CreateTaskResult {resultType:"task", taskId=task_..., status:"working", ttlMs, pollIntervalMs}
+        M-->>H: result (task)
+        H->>M: tasks/get {taskId} (или get_task_status)
+        M->>A: TaskManager.get(taskId)
+        A-->>M: status completed, result = CallToolResult {outputs: {sheet, data}}
+        M-->>H: CallToolResult
+    end
+
+    opt Пользователь отменяет AI-задачу / takeover
+        U->>A: "Остановить задачу" cancel_task(task_id) или "Забрать управление" revoke_write_lease(transaction_id)
+        A->>C: cancel task / revoke lease → overlay отбрасывается
+        A--)U: TransactionLeaseRevoked / TaskCancelled
+        A--)R: resources/updated (lease снят)
+        H->>M: следующий вызов или commit_transaction (transaction_id)
+        M->>A: ...
+        A-->>M: error LEASE_REVOKED / TRANSACTION_EXPIRED (retryable=false)
+        M-->>H: isError:true {code:"LEASE_REVOKED", message:"... re-read document and start a new transaction"}
+    end
+
+    opt Пользователь отменяет закоммиченную AI-задачу
+        U->>A: undo
+        A->>C: revert undo_1 changes · revision=3 (служебный коммит) · currentEntryId=null
+        A--)U: UndoRedoApplied (direction="undo", entry_id=undo_1)
+        A--)R: resources/updated
+    end

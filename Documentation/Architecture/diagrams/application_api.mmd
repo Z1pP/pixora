@@ -1,0 +1,91 @@
+flowchart LR
+    ADAPTERS["Адаптеры<br/>Desktop UI (in-process) · pixora-mcp (local RPC / embedded) · CLI (позже) · тесты"]
+
+    subgraph API["Pixora Application API (PixoraApp)"]
+        CMD["Command/Write<br/>execute(operation, params, options)<br/>apply_operations · begin/commit/rollback<br/>create_document · draw_* · create_layer · ..."]
+        QUERY["Query/Read<br/>get_document_info · get_document_structure<br/>get_layers · get_timeline · get_pixel · get_palette<br/>get_history · get_task_status · get_capabilities"]
+        PREV["Preview/Render<br/>get_document_preview / render_preview<br/>get_render_tiles (UI) · staged preview"]
+        SUB["Subscription/Event<br/>subscribe(filter, cursor) → EventBatch {seq, events[]}<br/>unsubscribe · resync_required"]
+        TASK["Task/Workspace<br/>tasks · artifacts · contexts · roots<br/>transactions status · revoke_write_lease (privileged)"]
+        INT["Interactive (UI)<br/>begin_tool_session / tool_pointer / tool_end / tool_cancel<br/>playback_* · apply_view_intent"]
+    end
+
+    subgraph INFRA["Application-инфраструктура"]
+        AUTH["Principal / Policy / Scopes / WorkspaceRoot grants"]
+        TXM["TransactionManager<br/>write-lease · TTL · max_lifetime · idempotency"]
+        IDEM["IdempotencyStore"]
+        TASKM["TaskManager / TaskJournal"]
+        BUS["EventBus (seq, schema_version)"]
+        ART["Artifact Store (TTL, LRU)"]
+        AUDIT["Audit Log"]
+        REC["Recovery Journal / Autosave"]
+        POL["Limits & Rate Limiter"]
+        ENVELOPE["ResultEnvelope / ErrorEnvelope<br/>code · details · retryable · request_id · warnings"]
+    end
+
+    subgraph CORE["Pixora Core"]
+        DOC["Document System"]
+        PIX["Pixel Engine"]
+        REN["Rendering Engine"]
+        LAY["Layer System"]
+        ANIM["Animation Engine"]
+        TOOL["Tool Engine"]
+        HIST["History Engine"]
+        COLOR["Color Management"]
+        FMT["File Format Engine"]
+    end
+
+    ADAPTERS --> CMD
+    ADAPTERS --> QUERY
+    ADAPTERS --> PREV
+    ADAPTERS --> SUB
+    ADAPTERS --> TASK
+    ADAPTERS --> INT
+
+    CMD --> ENVELOPE
+    QUERY --> ENVELOPE
+    PREV --> ENVELOPE
+    TASK --> ENVELOPE
+
+    CMD --> AUTH --> TXM
+    CMD --> POL
+    TXM --> IDEM
+    CMD --> TOOL
+    CMD --> DOC
+    CMD --> LAY
+    CMD --> ANIM
+    CMD --> COLOR
+    CMD --> FMT
+    CMD --> HIST
+    CMD --> TASKM
+    QUERY --> DOC
+    QUERY --> REN
+    PREV --> REN
+    INT --> TOOL
+    INT --> ANIM
+    INT --> REN
+
+    TXM --> BUS
+    TASKM --> BUS
+    HIST --> BUS
+    CMD --> BUS
+    BUS --> SUB
+
+    FMT --> ART
+    PREV --> ART
+    AUTH --> AUDIT
+    CMD --> AUDIT
+    TXM --> AUDIT
+    TASKM --> AUDIT
+    HIST --> REC
+
+    TOOL --> PIX
+    TOOL --> HIST
+    REN --> PIX
+    REN --> COLOR
+    DOC --> PIX
+    DOC --> HIST
+    REN --> DOC
+    COLOR --> DOC
+    FMT --> DOC
+    FMT --> PIX

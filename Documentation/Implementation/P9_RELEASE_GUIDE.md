@@ -1,0 +1,212 @@
+# Pixora 1.0 — руководство по поставке, запуску и подключению MCP (P9)
+
+- **Дата:** 20.12.2026
+- **Область:** релизный бандл P9 (+ post-1.0 P10: `pixora-desktop-native`), запуск `pixora-desktop`/`pixora-desktop-native` и `pixora-mcp`, подключение MCP (stdio / HTTP / attached), crash-recovery journal, миграция с P8, известные ограничения.
+- **Связанные документы:** [`P9_CORE_REPORT.md`](P9_CORE_REPORT.md), [`P9_PLAN.md`](P9_PLAN.md), [`P9_ACCEPTANCE_MATRIX.md`](P9_ACCEPTANCE_MATRIX.md), [`adr/IADR-0010`](adr/IADR-0010-p9-integration-hardening-release.md), [`P8_USER_GUIDE.md`](P8_USER_GUIDE.md), [`P10_PLAN.md`](P10_PLAN.md), [`adr/IADR-0011`](adr/IADR-0011-p10-desktop-app-window.md), [`adr/IADR-0012`](adr/IADR-0012-p10-native-window-adapter.md).
+
+---
+
+## 1. Состав релиза
+
+Релиз поставляется как переносимый **unsigned**-бандл `dist/pixora-<version>-<os>-<arch>/`:
+
+| Файл | Назначение |
+|---|---|
+| `pixora-desktop` (`pixora-desktop.exe` на Windows) | Desktop UI: in-process `PixoraApp` + loopback web-shell + attached AppHost RPC + crash-recovery journal (+ `--app-window`, P10-01) |
+| `pixora-desktop-native` (`pixora-desktop-native.exe` на Windows) | P10-02: нативное окно ОС с системным WebView (WebView2/WKWebView/WebKitGTK) поверх `pixora-desktop` (крейт `pixora-adapter-native`, `wry` + `tao`) |
+| `pixora-mcp` (`pixora-mcp.exe` на Windows) | MCP-адаптер (протокол `2026-07-28`, 59 инструментов): stdio/HTTP headless или attached к Desktop |
+| `README.md` | обзор проекта и быстрый старт |
+| `P8_USER_GUIDE.md` | краткое руководство пользователя Desktop UI (актуально для 1.0 / P10, см. §5) |
+| `P9_RELEASE_GUIDE.md` | этот документ |
+| `P9_CORE_REPORT.md` | отчёт этапа P9: контракты, проверки, отклонения |
+| `IADR-0010-p9-integration-hardening-release.md` | инженерные решения P9 |
+| `P10_PLAN.md`, `IADR-0011-p10-desktop-app-window.md`, `IADR-0012-p10-native-window-adapter.md` | план и решения P10 (app-mode окно, нативное окно `pixora-desktop-native`) |
+| `SHA256SUMS.txt` | SHA-256 всех файлов бандла |
+
+Ядро, приложение, MCP-адаптер и `pixora-desktop` собираются без внешних крейтов; внешние зависимости (`tao`, `wry`) изолированы в `pixora-adapter-native` (нативное окно, P10-02) и требуют доступа к crates.io/кэшу. `#![forbid(unsafe_code)]` сохранён во всех собственных крейтах, включая `pixora-adapter-native`. Целевая ОС/архитектура определяются при сборке (`windows-amd64` и т.п.); бандл не содержит ОС-инсталлятора и не подписан (см. §7).
+
+### 1.1. Сборка бандла
+
+```powershell
+# Windows PowerShell (из корня репозитория)
+.\scripts\package.ps1
+# опционально: -OutputDir dist -SkipBuild
+```
+
+```sh
+# POSIX shell
+./scripts/package.sh        # опционально: ./scripts/package.sh dist
+```
+
+Скрипты выполняют `cargo build --release --locked -p pixora-desktop -p pixora-adapter-native -p pixora-mcp`, проверяют совпадение версий трёх бинарей, копируют бинари и документы в `dist/pixora-<version>-<os>-<arch>/`, делают smoke-проверку `--version` упакованных бинарей и записывают `SHA256SUMS.txt`. На Linux для сборки `pixora-adapter-native` нужны `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libsoup-3.0-dev`, `libjavascriptcoregtk-4.1-dev`, `pkg-config` (см. `.github/workflows/ci.yml`).
+
+### 1.2. Проверка контрольных сумм
+
+```powershell
+# Windows PowerShell
+Get-Content .\SHA256SUMS.txt | ForEach-Object {
+    $hash, $name = $_ -split '\s+', 2
+    if ((Get-FileHash -Algorithm SHA256 -Path $name).Hash.ToLower() -ne $hash) { throw "Checksum mismatch: $name" }
+}
+"Checksums OK"
+```
+
+```sh
+# POSIX shell
+sha256sum -c SHA256SUMS.txt
+```
+
+---
+
+## 2. Запуск Desktop UI (`pixora-desktop` / `pixora-desktop-native`)
+
+Нативное окно ОС (P10-02, рекомендуется): `pixora-desktop-native` открывает ту же SPA в отдельном нативном окне с системным WebView (WebView2 на Windows, WKWebView на macOS, WebKitGTK на Linux); сервер, attached RPC и recovery journal работают как у `pixora-desktop`, закрытие окна останавливает сервер и очищает discovery-файл.
+
+```powershell
+.\pixora-desktop-native.exe --workspace C:\art\pixora --port 0
+```
+
+Флаги: `--workspace <dir>`, `--bind <127.0.0.1|[::1]>`, `--port <0..65535>`, `--token <≥16>`, `--no-mcp-attach`, `--recovery-dir <dir>`, `--version`, `--help`. В stdout печатаются URL, строка attach и `Pixora Desktop native window: Pixora Desktop`. Подробности и ограничения — [`IADR-0012`](adr/IADR-0012-p10-native-window-adapter.md).
+
+Веб-вариант / app-mode окно (`pixora-desktop`):
+
+```powershell
+.\pixora-desktop.exe --workspace C:\art\pixora --port 0 --log-level warn
+# или отдельное окно установленного Chromium (Edge/Chrome) без вкладок и адресной строки:
+.\pixora-desktop.exe --workspace C:\art\pixora --port 0 --app-window
+```
+
+Или из исходников: `cargo run -p pixora-adapter-native -- --workspace .\workspace --port 0` (нативное окно) / `cargo run -p pixora-desktop -- --workspace .\workspace --port 0` (веб-вариант).
+
+В stdout печатаются две строки:
+
+```
+Pixora Desktop UI: http://127.0.0.1:<port>/#token=<ui-токен>
+Pixora Desktop MCP attach: pixora-mcp --attach desktop-<pid>-<8hex>
+```
+
+Первая строка — URL для браузера: токен передаётся в `#token=...` fragment и отправляется только в заголовке `X-Pixora-Token` на loopback `/api/*`; сервер слушает только `127.0.0.1`/`[::1]`. Вторая строка печатается, когда включён attached AppHost RPC (по умолчанию) и содержит команду подключения MCP-агента к этому экземпляру Desktop.
+
+| Параметр / переменная | Значение |
+|---|---|
+| `--workspace <dir>` | Writable workspace root (по умолчанию — текущий каталог); файлы открываются/сохраняются только внутри root |
+| `--bind <127.0.0.1\|[::1]>` | Loopback-адрес web-shell (по умолчанию `127.0.0.1`); не-loopback отклоняется |
+| `--port <0..65535>` | TCP-порт web-shell (0 — свободный порт, по умолчанию 0) |
+| `--token <≥16 символов>` | Переопределить UI-токен (по умолчанию генерируется 64-hex) |
+| `--log-level warn\|info\|error` | Уровень диагностических логов (stderr; по умолчанию `warn`) |
+| `--no-mcp-attach` | Отключить attached AppHost RPC (тогда вторая строка stdout не печатается) |
+| `--recovery-dir <dir>` | Каталог crash-recovery journal (по умолчанию `PIXORA_RECOVERY_DIR` или `<temp>/pixora-desktop/recovery`) |
+| `--app-window` | Открыть UI в отдельном окне приложения: установленный Chromium (Edge/Chrome/Chromium) запускается в режиме `--app=<loopback-url>` с выделенным профилем (P10-01, см. [`IADR-0011`](adr/IADR-0011-p10-desktop-app-window.md)); без Chromium — предупреждение и обычный URL |
+| `PIXORA_RECOVERY_DIR` | Переменная окружения — каталог recovery journal, если `--recovery-dir` не задан |
+| `PIXORA_DESKTOP_INSTANCE_DIR` | Переменная окружения — каталог discovery-файлов attached-экземпляров (по умолчанию `<temp>/pixora-desktop/instances`) |
+| `PIXORA_DESKTOP_BROWSER` | Переменная окружения — явный путь к исполняемому файлу Chromium для `--app-window` (авторитетный override) |
+| `PIXORA_DESKTOP_APP_PROFILE_DIR` | Переменная окружения — каталог выделенного профиля app-окна (по умолчанию `<temp>/pixora-desktop/app-profile`) |
+| `--version`, `--help` | Версия / справка (exit 0); ошибки аргументов — exit 2 |
+
+При первом запуске CLI recovery journal включён по умолчанию; каталог создаётся автоматически. Подробности — §4 и [`P8_USER_GUIDE.md`](P8_USER_GUIDE.md).
+
+---
+
+## 3. Подключение MCP (`pixora-mcp`)
+
+Поддерживаются три режима. Во всех режимах протокол — MCP `2026-07-28`, каталог 59 инструментов, профили `viewer` (14 read-only), `artist` (59), `exporter` (19 read+export), флаг `--read-only` сужает профиль до read-only; `lease:revoke` агенту не выдаётся.
+
+### 3.1. Headless stdio (встроенный in-memory AppHost)
+
+```powershell
+.\pixora-mcp.exe --transport stdio --headless --profile artist --workspace C:\art\pixora
+```
+
+- Каждый запрос/ответ — одна строка JSON-RPC 2.0 (stdout — только протокол, структурированные JSON-логи — в stderr, по умолчанию уровень `info`).
+- `server/discover` можно отправлять без `_meta`; остальные запросы — с `params._meta["io.modelcontextprotocol/protocolVersion"] = "2026-07-28"` (и при необходимости `clientInfo`, `clientCapabilities`, `progressToken`).
+- `--workspace <dir>` настраивает writable workspace root для файловых операций; без флага файловые операции без root недоступны.
+- EOF на stdin → штатное завершение (exit 0).
+
+### 3.2. Headless loopback Streamable HTTP
+
+```powershell
+$env:PIXORA_MCP_TOKEN = "0123456789abcdef0123456789abcdef0123456789"   # ≥32 символов, только env
+.\pixora-mcp.exe --transport http --bind 127.0.0.1 --port 8765 --headless --profile artist
+```
+
+- Только `POST /mcp`; JSON-ответ или request-scoped SSE (`Accept: application/json, text/event-stream`).
+- Bearer-токен берётся только из `PIXORA_MCP_TOKEN` (не из argv/query), кроме `server/discover` без токена; `Host`/`Origin` — только loopback (или явный allowlist конфигурации), без CORS.
+- Один HTTP-запрос обслуживается синхронно (однопоточный сервер); долгоживущие SSE-потоки и параллельные соединения не поддерживаются.
+- Лимиты/ошибки: `429` + `Retry-After` при rate limit, `413` при превышении тела, `401/403/405/415/431` — см. [`P7_CORE_REPORT.md`](P7_CORE_REPORT.md).
+
+### 3.3. Attached к запущенному Desktop (общий AppHost)
+
+```powershell
+# Desktop уже запущен и напечатал вторую строку stdout:
+.\pixora-mcp.exe --transport stdio --attach auto --profile artist
+# или по instance id / пути к discovery-файлу:
+.\pixora-mcp.exe --attach desktop-12345-a1b2c3d4
+.\pixora-mcp.exe --attach C:\Users\<user>\AppData\Local\Temp\pixora-desktop\instances\desktop-12345-a1b2c3d4.json
+```
+
+- `--attach <ref>` (алиас `--instance <ref>`): `auto`/`latest` — новейший опубликованный экземпляр Desktop (недоступные/устаревшие файлы пропускаются), instance id (ищется в каталоге discovery-файлов), путь к discovery JSON.
+- В attached-режиме MCP не создаёт собственный `PixoraApp`: все вызовы инструментов (`create_document`, `begin_transaction`, `draw_pixel`, `commit_transaction`, `save_document`, …) уходят в общий `PixoraApp` Desktop. UI и агент видят одни и те же документы, lease, события, staged preview, takeover и задачи; `save_document` пишет в workspace root, настроенный в Desktop.
+- `--workspace` и `--headless` нельзя комбинировать с `--attach`/`--instance` (workspace roots и recovery journal принадлежат Desktop) — CLI возвращает ошибку.
+- Per-run токен и адрес RPC находятся только в discovery-файле (`<temp>/pixora-desktop/instances/desktop-<pid>-<8hex>.json`, протокол `pixora-attach/1`), который Desktop создаёт при старте и удаляет при штатном завершении. В логах `server_started` фиксируются `attached=true` и `instance_id` без токена. UI Settings показывает `Attached AppHost: <instance_id> · pixora-mcp --attach <instance_id> · <endpoint>` без токена.
+- RPC слушает только loopback (`127.0.0.1:<ephemeral>`), сравнивает токен constant-time, принимает только principal вида `mcp` (spoofing `ui`/`system` → `PERMISSION_DENIED`, соединение закрывается) и всегда отклоняет scope `lease:revoke`.
+- При обрыве соединения/остановке Desktop вызовы возвращают API-ошибку `ATTACHED_UNAVAILABLE` (`retryable=true`). Состояние (документы, транзакции, idempotency) живёт в Desktop, поэтому перезапуск процесса `pixora-mcp` между `begin_transaction` и `commit_transaction` не теряет транзакцию — достаточно снова подключиться (`--attach auto`).
+- Чтобы отключить attached RPC на стороне Desktop, запустите `pixora-desktop --no-mcp-attach`.
+
+Типовой сценарий совместной работы:
+
+1. Запустить `pixora-desktop --workspace <dir>` и открыть URL в браузере.
+2. В конфигурации MCP-клиента указать команду `pixora-mcp --transport stdio --attach auto --profile artist` (или конкретный instance id).
+3. Агент создаёт документ и транзакцию — в UI появляется вкладка, баннер AI lease, инструменты блокируются с `WRITE_LEASE_HELD`; кнопка «Предпросмотр AI» показывает staged-состояние.
+4. Пользователь может нажать «Забрать управление» (takeover): lease отзывается, агент получает `LEASE_REVOKED` на commit/staging; после этого агент может начать новую транзакцию и закоммитить изменения в тот же документ.
+5. `save_document` агента сохраняет `.pixora` в workspace root Desktop; изменения видны обеим сторонам.
+
+---
+
+## 4. Crash-recovery journal
+
+- **Каталог:** `--recovery-dir <dir>` → `PIXORA_RECOVERY_DIR` → `<temp>/pixora-desktop/recovery` (по умолчанию в CLI Desktop). Каталог создаётся при старте; при запуске удаляются недочитанные `*.tmp`.
+- **Когда пишется:** после каждого успешного commit (включая `apply_operations`/AI-транзакции), `undo` и `redo`, если документ изменён относительно сохранённого состояния (`is_modified=true`). Для каждого документа пишутся два файла: `<doc_id>.pixora` (снимок без preview/thumbnail, с EXTN) и `<doc_id>.json` (sidecar: `entry_id`, `document_id`, `title`, `revision`, `modified_at_ms`, `created_at_ms`, `source_path?`, `format`, `bytes`). Запись атомарная (temp+rename); ошибки журнала не ломают редактирование.
+- **Когда очищается:** при `save_document`/`save_document_as` (включая `close_document(save=true)`), при закрытии/сбросе документа (`close_document`, в т.ч. `discard=true`) и при `undo`, возвращающем документ к сохранённому состоянию (clean baseline) — запись удаляется.
+- **Восстановление после сбоя:** при следующем запуске Desktop с тем же каталогом журнал обнаруживает записи; в UI нажмите кнопку **Help** в меню (действие `dialog-recovery`) — откроется диалог **Recovery** («Восстановление»). Диалог показывает список записей (название, ревизия, размер, исходный путь) с кнопками **Restore** и **Discard**, либо сообщение о пустом журнале.
+  - **Restore** создаёт **новую несохранённую** вкладку (`isModified=true`, свежая пустая история, без привязки к исходному файлу; исходный файл на диске не перезаписывается) и заменяет старую запись журнала новой, привязанной к новому `document_id`. Сохранить восстановленный документ можно через Save as…/Save.
+  - **Discard** удаляет запись без восстановления.
+- **API/web:** операции Application API `recovery_list`, `recovery_restore`, `recovery_discard`; web-endpoints Desktop `recovery/list`, `recovery/restore`, `recovery/discard`; snapshot содержит поле `recovery` со списком записей.
+- **Ограничения:** хранится только последний снимок на документ (без WAL и нескольких поколений); throttling/инкрементальных снимков нет — на больших документах и частых коммитах запись снимка добавляет задержку; каталог журнала должен принадлежать одному запущенному AppHost; восстановленный документ не наследует исходный путь файла.
+
+---
+
+## 5. Изменения для пользователей Desktop UI относительно P8
+
+- Кнопка **Help** в меню теперь открывает диалог **Recovery** («Восстановление») со списком записей и действиями Restore/Discard (ранее журнал всегда был пуст).
+- В **Settings** отображается блок Attached AppHost: `instance_id`, endpoint и готовая команда `pixora-mcp --attach <instance_id>` (без токена).
+- В stdout Desktop печатается вторая строка `Pixora Desktop MCP attach: pixora-mcp --attach <instance_id>`; в браузере и в API токен attached RPC не показывается.
+- Новые CLI-флаги Desktop: `--no-mcp-attach`, `--recovery-dir`; переменные окружения `PIXORA_RECOVERY_DIR`, `PIXORA_DESKTOP_INSTANCE_DIR`.
+- Остальное поведение UI (инструменты, панели, горячие клавиши, темы, ru/en) не изменилось; актуальное описание — в [`P8_USER_GUIDE.md`](P8_USER_GUIDE.md).
+
+---
+
+## 6. Migration notes (P8 → P9)
+
+| Область | Совместимость / изменения |
+|---|---|
+| Формат `.pixora` | Без изменений (`documentFormat 1`, stored-DEFLATE-блоки, CRC32C, TOC/footer). Файлы, сохранённые P8, открываются P9 и наоборот. |
+| Application API | Контракт и `api_version: "1.0"` без ломающих изменений. Добавлены операции `recovery_list`, `recovery_restore`, `recovery_discard` (перечислены в `get_capabilities.operations`); прочие операции/ошибки не менялись. `HistoryEngine::mark_unsaved()` — новое публичное API ядра для восстановленных документов. |
+| MCP | Протокол `2026-07-28`, каталог 59 инструментов, схемы и docs-as-code не менялись. `server/discover`/`tools/*` идентичны P8. |
+| CLI `pixora-mcp` | `--attach <instance-id\|auto\|discovery.json>` и `--instance <...>` теперь валидный режим (ранее безусловная ошибка). Комбинации `--attach` с `--headless` или `--workspace` отклоняются. В `server_started` в attached-режиме добавляются поля `attached=true`, `instance_id`. Остальные флаги без изменений. |
+| CLI `pixora-desktop` | Добавлены `--no-mcp-attach` и `--recovery-dir`. Attached RPC и recovery journal включены по умолчанию; в stdout добавляется вторая строка с командой attach. |
+| Файлы/каталоги в temp | Появляются `<temp>/pixora-desktop/instances/*.json` (удаляются при штатном выходе) и `<temp>/pixora-desktop/recovery/*.{pixora,json}` (персистентно, пока документ не сохранён/закрыт/удалён). |
+| Откат на P8-бинарь | Сохранённые документы и MCP-клиенты продолжат работать; journal-файлы и discovery-файлы P8-бинарь игнорирует. Учтите, что P8 `pixora-mcp --attach` вернёт ошибку, а P8 Desktop не имеет recovery/attached-функций. |
+| Несовместимые изменения | Нет ломающих изменений API/формата/MCP-каталога. |
+
+---
+
+## 7. Известные ограничения и остаточные отклонения P9
+
+- **Подпись и инсталлятор:** бандл переносимый, **unsigned**; ОС-инсталлятор (MSI/`pkg`/deb) и код-подпись не входят в поставку — это зона внешнего релизного пайплайна. Перед распространением проверяйте `SHA256SUMS.txt`.
+- **Desktop UI:** loopback web-shell; UI открывается в браузере (`pixora-desktop`), в отдельном окне установленного Chromium (`pixora-desktop --app-window`, P10-01) или в нативном окне ОС `pixora-desktop-native` (P10-02: WebView2 на Windows, WKWebView на macOS, WebKitGTK на Linux; см. [`IADR-0012`](adr/IADR-0012-p10-native-window-adapter.md)). Собственного GPU-UI нет — контент рендерит системный WebView; `pixora-desktop-native.exe` — console-subsystem (возможно окно консоли при запуске из Проводника); Linux/macOS-рантайм нативного окна локально не проверялся (Windows-прогон + CI-сборка). Автоматизированный браузерный E2E smoke отсутствует (проверяются handler/TCP/CLI/SPA-контракт, golden Canvas и ручной E2E Desktop+MCP).
+- **Attached RPC:** реализован как loopback TCP JSON-lines + discovery-файл с per-run токеном (не named pipe/UDS); токен хранится в пользовательском temp-каталоге; при аварийном завершении Desktop stale discovery-файл остаётся, но `auto` его пропускает. Централизованного rate limit между несколькими attached-клиентами нет: действуют per-instance лимиты адаптера и API-политика.
+- **Recovery journal:** один последний снимок на документ, без WAL/поколений и без троттлинга; одновременная работа нескольких AppHost с одним journal-каталогом не поддерживается.
+- **Форматы/производительность:** `.pixora`/PNG используют stored-DEFLATE-блоки (реальный LZ77/fixed-Huffman кодер не реализован — файлы крупнее, оптимизация размера post-1.0); PNG без 16-bit и Adam7; GIF только экспорт; `compose_viewport` и PNG-кодирование — CPU (в debug-профиле десятки мс на кадр).
+- **MCP-ограничения P7 (сохраняются):** legacy-слой `2025-11-25` выключен (`--legacy-compat 2025-11-25` → ошибка); Streamable HTTP — request-scoped SSE, однопоточный (без долгоживущих SSE-потоков и параллельных соединений); фоновые Tasks для `open_document`/`save_document`/`export_*` не создаются (только `apply_operations(background=true)`); условные подтверждения проверяются по аргументам; rate limiter локальный для экземпляра адаптера.
+- **Файловый слой/документы (P6, сохраняется):** документы/история/артефакты/аудит in-memory между перезапусками (переносится только сохранённый `.pixora`-файл и recovery journal); импорт/экспорт синхронные; ASE tilemap-слои не рендерятся/не экспортируются без `skip_unsupported_layers`; `export_png(indexed)` при неточном композите → `UNSUPPORTED_COLOR_MODE`.
+- Полный список отклонений и их обоснование — в [`P9_CORE_REPORT.md`](P9_CORE_REPORT.md) §5 и [`IADR-0010`](adr/IADR-0010-p9-integration-hardening-release.md) §3.

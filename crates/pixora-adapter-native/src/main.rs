@@ -1,0 +1,374 @@
+//! `pixora-desktop-native` — Pixora Desktop in a native OS window (P10-02).
+//!
+//! A thin adapter shell over the existing `pixora-desktop` stack: it starts
+//! the in-process `DesktopApp` + loopback `WebServer` (with attached MCP RPC
+//! and crash-recovery journal) and presents the embedded SPA inside a native
+//! window using the system WebView:
+//!
+//! * Windows — Microsoft Edge WebView2 (`wry` + `tao`);
+//! * macOS — WKWebView;
+//! * Linux — WebKitGTK (X11/Wayland via tao's GTK window).
+//!
+//! External crate dependencies (`tao`, `wry`) are intentionally isolated to
+//! this adapter crate; `pixora-core`, `pixora-app`, `pixora-mcp` and
+//! `pixora-desktop` remain dependency-free and `#![forbid(unsafe_code)]`.
+//! This crate also keeps `#![forbid(unsafe_code)]` and only calls the safe
+//! WebView/windowing APIs.
+//!
+//! Closing the window stops the loopback server thread and removes the
+//! attached-RPC discovery file cleanly.
+
+#![forbid(unsafe_code)]
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+
+use pixora_app::Policy;
+use pixora_desktop::{DesktopApp, WebServer};
+use tao::dpi::LogicalSize;
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoop};
+use tao::platform::run_return::EventLoopExtRunReturn;
+use tao::window::WindowBuilder;
+use wry::WebViewBuilder;
+
+const WINDOW_TITLE: &str = "Pixora Desktop";
+const WINDOW_WIDTH: f64 = 1440.0;
+const WINDOW_HEIGHT: f64 = 900.0;
+const WINDOW_MIN_WIDTH: f64 = 800.0;
+const WINDOW_MIN_HEIGHT: f64 = 600.0;
+
+const USAGE: &str = "\
+pixora-desktop-native - Pixora Desktop in a native OS window (WebView2 / WKWebView / WebKitGTK)
+
+USAGE:
+    pixora-desktop-native [--workspace <dir>] [--bind <127.0.0.1|[::1]>] [--port <0..65535>]
+                          [--token <token>] [--no-mcp-attach] [--recovery-dir <dir>]
+
+OPTIONS:
+    --workspace <dir>    Writable workspace root to register at startup (default: current directory).
+    --bind <addr>        Loopback bind address (default: 127.0.0.1).
+    --port <port>        TCP port (0 = ephemeral, default: 0).
+    --token <token>      Override the generated UI access token (>= 16 characters).
+    --no-mcp-attach      Disable the loopback attached AppHost RPC endpoint used by
+                         `pixora-mcp --attach <instance>` (enabled by default).
+    --recovery-dir <dir> Crash-recovery journal directory (default: PIXORA_RECOVERY_DIR
+                         or <temp>/pixora-desktop/recovery).
+    --version            Print version.
+    --help               Print this help.
+
+The window hosts the same embedded UI SPA as `pixora-desktop`; the loopback
+server stays bound to 127.0.0.1/[::1] and the token is carried in the URL
+fragment. The printed URL and `pixora-mcp --attach <instance>` line can still
+be used from other tools (for example a separate browser or an MCP client).
+";
+
+#[derive(Debug)]
+struct Cli {
+    bind: String,
+    port: u16,
+    workspace: Option<String>,
+    token: Option<String>,
+    attach_rpc: bool,
+    recovery_dir: Option<String>,
+}
+
+fn parse_args(args: &[String]) -> Result<Option<Cli>, String> {
+    let mut cli = Cli {
+        bind: "127.0.0.1".into(),
+        port: 0,
+        workspace: None,
+        token: None,
+        attach_rpc: true,
+        recovery_dir: None,
+    };
+    let mut index = 0usize;
+    while index < args.len() {
+        let raw = &args[index];
+        let (flag, inline) = match raw.split_once('=') {
+            Some((flag, value)) => (flag, Some(value.to_string())),
+            None => (raw.as_str(), None),
+        };
+        let take = |index: &mut usize, inline: Option<String>, name: &str| -> Result<String, String> {
+            if let Some(value) = inline {
+                return Ok(value);
+            }
+            *index += 1;
+            args.get(*index)
+                .cloned()
+                .ok_or_else(|| format!("Option {name} requires a value"))
+        };
+        match flag {
+            "--help" | "-h" => {
+                print!("{USAGE}");
+                return Ok(None);
+            }
+            "--version" | "-V" => {
+                println!("pixora-desktop-native {}", env!("CARGO_PKG_VERSION"));
+                return Ok(None);
+            }
+            "--workspace" => {
+                let value = take(&mut index, inline, "--workspace")?;
+                if value.is_empty() {
+                    return Err("--workspace must not be empty".into());
+                }
+                cli.workspace = Some(value);
+            }
+            "--bind" => {
+                let value = take(&mut index, inline, "--bind")?;
+                let parsed: IpAddr = value
+                    .parse()
+                    .map_err(|_| format!("Invalid --bind address {value:?}"))?;
+                let allowed = matches!(parsed, IpAddr::V4(v4) if v4 == Ipv4Addr::LOCALHOST)
+                    || matches!(parsed, IpAddr::V6(v6) if v6 == Ipv6Addr::LOCALHOST);
+                if !allowed {
+                    return Err(format!(
+                        "--bind {value:?} is not a loopback address; use 127.0.0.1 or [::1]"
+                    ));
+                }
+                cli.bind = value;
+            }
+            "--port" => {
+                let value = take(&mut index, inline, "--port")?;
+                cli.port = value
+                    .parse::<u16>()
+                    .map_err(|_| format!("Invalid --port value {value:?}"))?;
+            }
+            "--token" => {
+                let value = take(&mut index, inline, "--token")?;
+                if value.len() < 16 {
+                    return Err("--token must contain at least 16 characters".into());
+                }
+                cli.token = Some(value);
+            }
+            "--no-mcp-attach" => {
+                if inline.is_some() {
+                    return Err("--no-mcp-attach does not take a value".into());
+                }
+                cli.attach_rpc = false;
+            }
+            "--recovery-dir" => {
+                let value = take(&mut index, inline, "--recovery-dir")?;
+                if value.trim().is_empty() {
+                    return Err("--recovery-dir must not be empty".into());
+                }
+                cli.recovery_dir = Some(value);
+            }
+            other => {
+                return Err(format!(
+                    "Unknown argument {other:?}; run pixora-desktop-native --help for usage"
+                ));
+            }
+        }
+        index += 1;
+    }
+    Ok(Some(cli))
+}
+
+/// Origin prefix (`scheme://host:port/`) of the loopback UI URL.
+fn origin_prefix(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return String::new();
+    };
+    let authority = rest.split('/').next().unwrap_or("");
+    format!("{scheme}://{authority}/")
+}
+
+/// Allows only navigation within the loopback UI origin (and `about:blank`).
+fn is_allowed_navigation(target: &str, origin: &str) -> bool {
+    if target == "about:blank" {
+        return true;
+    }
+    !origin.is_empty() && target.starts_with(origin)
+}
+
+fn build_webview<'a>(
+    builder: WebViewBuilder<'a>,
+    window: &'a tao::window::Window,
+) -> Result<wry::WebView, String> {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        builder
+            .build(window)
+            .map_err(|error| format!("Cannot create webview: {error}"))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        let vbox = window
+            .default_vbox()
+            .ok_or_else(|| "Native window has no default GTK container".to_string())?;
+        builder
+            .build_gtk(vbox)
+            .map_err(|error| format!("Cannot create webview: {error}"))
+    }
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(cli) = parse_args(&args)? else {
+        return Ok(());
+    };
+    let policy = Policy::production_defaults();
+    policy
+        .validate()
+        .map_err(|error| format!("Invalid policy: {error}"))?;
+    let mut desktop = DesktopApp::new(policy);
+    let recovery_dir = cli
+        .recovery_dir
+        .or_else(|| {
+            std::env::var("PIXORA_RECOVERY_DIR")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("pixora-desktop").join("recovery"));
+    desktop
+        .enable_recovery_journal(recovery_dir)
+        .map_err(|error| format!("Cannot enable recovery journal: {}", error.message))?;
+    let workspace = match cli.workspace {
+        Some(path) => path,
+        None => std::env::current_dir()
+            .map_err(|error| format!("Cannot resolve current directory: {error}"))?
+            .to_string_lossy()
+            .into_owned(),
+    };
+    desktop
+        .add_workspace_root(&workspace, None, true)
+        .map_err(|error| format!("Cannot configure workspace root: {}", error.message))?;
+    let server =
+        WebServer::bind_loopback_with_attached(&cli.bind, cli.port, desktop, cli.token, cli.attach_rpc, None)
+            .map_err(|error| format!("Cannot bind UI server: {error}"))?;
+    let url = server.url();
+    println!("Pixora Desktop UI: {url}");
+    if let Some(attached) = server.attached_info() {
+        println!(
+            "Pixora Desktop MCP attach: pixora-mcp --attach {}",
+            attached.instance_id
+        );
+    }
+    println!("Pixora Desktop native window: {WINDOW_TITLE}");
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_server = Arc::clone(&stop);
+    let server_thread = thread::Builder::new()
+        .name("pixora-web-shell".into())
+        .spawn(move || server.serve_until(stop_server))
+        .map_err(|error| format!("Cannot start UI server thread: {error}"))?;
+
+    let mut event_loop = EventLoop::new();
+    let window = match WindowBuilder::new()
+        .with_title(WINDOW_TITLE)
+        .with_inner_size(LogicalSize::new(WINDOW_WIDTH, WINDOW_HEIGHT))
+        .with_min_inner_size(LogicalSize::new(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT))
+        .build(&event_loop)
+    {
+        Ok(window) => window,
+        Err(error) => {
+            stop.store(true, Ordering::SeqCst);
+            let _ = server_thread.join();
+            return Err(format!("Cannot create native window: {error}"));
+        }
+    };
+    let origin = origin_prefix(&url);
+    let builder = WebViewBuilder::new()
+        .with_url(&url)
+        .with_navigation_handler(move |target| is_allowed_navigation(&target, &origin))
+        .with_new_window_req_handler(|_url, _features| wry::NewWindowResponse::Deny)
+        .with_general_autofill_enabled(false)
+        .with_hotkeys_zoom(false);
+    let webview = match build_webview(builder, &window) {
+        Ok(webview) => webview,
+        Err(error) => {
+            stop.store(true, Ordering::SeqCst);
+            let _ = server_thread.join();
+            return Err(error);
+        }
+    };
+
+    let _exit_code = event_loop.run_return(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        // Keep the webview alive for the whole event loop lifetime.
+        let _keep_webview = &webview;
+        if let Event::WindowEvent {
+            event: WindowEvent::CloseRequested,
+            ..
+        } = event
+        {
+            *control_flow = ControlFlow::Exit;
+        }
+    });
+    drop(window);
+    stop.store(true, Ordering::SeqCst);
+    match server_thread.join() {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => eprintln!("pixora-desktop-native: UI server error: {error}"),
+        Err(_) => eprintln!("pixora-desktop-native: UI server thread panicked"),
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("pixora-desktop-native: {error}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origin_prefix_handles_loopback_urls() {
+        assert_eq!(
+            origin_prefix("http://127.0.0.1:59814/#token=abc"),
+            "http://127.0.0.1:59814/"
+        );
+        assert_eq!(
+            origin_prefix("http://[::1]:40000/#token=abc"),
+            "http://[::1]:40000/"
+        );
+    }
+
+    #[test]
+    fn navigation_stays_within_loopback_origin() {
+        let origin = origin_prefix("http://127.0.0.1:59814/#token=abc");
+        assert!(is_allowed_navigation(
+            "http://127.0.0.1:59814/#token=abc",
+            &origin
+        ));
+        assert!(is_allowed_navigation(
+            "http://127.0.0.1:59814/favicon.ico",
+            &origin
+        ));
+        assert!(is_allowed_navigation("about:blank", &origin));
+        assert!(!is_allowed_navigation("https://example.com/", &origin));
+        assert!(!is_allowed_navigation("http://127.0.0.2:59814/", &origin));
+        assert!(!is_allowed_navigation("file:///C:/Windows/win.ini", &origin));
+    }
+
+    #[test]
+    fn cli_parses_loopback_defaults_and_version_help() {
+        let cli = parse_args(&[]).expect("defaults").expect("some cli");
+        assert_eq!(cli.bind, "127.0.0.1");
+        assert_eq!(cli.port, 0);
+        assert!(cli.attach_rpc);
+        assert!(parse_args(&["--help".into()]).expect("help").is_none());
+        assert!(parse_args(&["--version".into()]).expect("version").is_none());
+        let err = parse_args(&["--bind".into(), "0.0.0.0".into()]).expect_err("non-loopback");
+        assert!(err.contains("not a loopback address"), "{err}");
+        let err = parse_args(&["--no-mcp-attach=1".into()]).expect_err("inline value");
+        assert!(err.contains("does not take a value"), "{err}");
+        let err = parse_args(&["--recovery-dir".into(), "  ".into()]).expect_err("empty dir");
+        assert!(err.contains("must not be empty"), "{err}");
+    }
+}

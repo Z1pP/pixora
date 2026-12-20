@@ -1,0 +1,13 @@
+[package]
+name = "pixora-archtests"
+description = "Architecture tests enforcing crate layering, dependency direction and the absence of cycles."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

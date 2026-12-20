@@ -1,0 +1,10 @@
+/target/
+/dist/
+/workspace/
+/mcp-demo/
+**/*.rs.bk
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/

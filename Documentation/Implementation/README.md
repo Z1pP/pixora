@@ -1,0 +1,52 @@
+# Реализация Pixora: индекс документов
+
+В этой директории ведутся документы этапа реализации: отчёты о завершённых этапах, инженерные ADR (IADR), планы следующих этапов и отклонения от архитектурной документации.
+
+Архитектурная документация остаётся в [`../Architecture/`](../Architecture/README.md) и не переписывается задним числом; если реализация требует отступить от архитектуры, это фиксируется отдельным IADR или разделом «Отклонения» в отчёте этапа.
+
+---
+
+## Статус этапов
+
+| Этап | Название | Статус | Документы |
+|---|---|---|---|
+| P0 | Project Foundation | **Завершён** | [P0_FOUNDATION_REPORT.md](P0_FOUNDATION_REPORT.md), [IADR-0001](adr/IADR-0001-rust-workspace-and-toolchain.md) |
+| P1 | Core Data Model · Pixel Engine · Color | **Завершён** | [P1_CORE_REPORT.md](P1_CORE_REPORT.md), [P1_PLAN.md](P1_PLAN.md), [IADR-0002](adr/IADR-0002-p1-core-model-decisions.md) |
+| P2 | History/Transactions · Rendering core | **Завершён** | [P2_CORE_REPORT.md](P2_CORE_REPORT.md), [P2_PLAN.md](P2_PLAN.md), [IADR-0003](adr/IADR-0003-p2-history-and-render-decisions.md) |
+| P3 | Application API · headless tools | **Завершён** | [P3_CORE_REPORT.md](P3_CORE_REPORT.md), [P3_PLAN.md](P3_PLAN.md), [IADR-0004](adr/IADR-0004-p3-application-api-decisions.md) |
+| P4 | MCP Vertical Slice 0 | **Завершён** | [P4_CORE_REPORT.md](P4_CORE_REPORT.md), [P4_PLAN.md](P4_PLAN.md), [IADR-0005](adr/IADR-0005-p4-mcp-vertical-slice-decisions.md) |
+| P5 | Full Tool Engine · Animation · Rendering cache | **Завершён** | [P5_CORE_REPORT.md](P5_CORE_REPORT.md), [P5_PLAN.md](P5_PLAN.md), [IADR-0006](adr/IADR-0006-p5-tool-engine-animation-rendering-cache.md) |
+| P6 | File Format Engine | **Завершён** | [P6_CORE_REPORT.md](P6_CORE_REPORT.md), [P6_PLAN.md](P6_PLAN.md), [IADR-0007](adr/IADR-0007-p6-file-format-engine-decisions.md) |
+| P7 | Full MCP | **Завершён** | [P7_CORE_REPORT.md](P7_CORE_REPORT.md), [P7_PLAN.md](P7_PLAN.md), [IADR-0008](adr/IADR-0008-p7-full-mcp-decisions.md) |
+| P8 | Desktop UI | **Завершён** | [P8_CORE_REPORT.md](P8_CORE_REPORT.md), [P8_PLAN.md](P8_PLAN.md), [P8_USER_GUIDE.md](P8_USER_GUIDE.md), [IADR-0009](adr/IADR-0009-p8-desktop-ui-decisions.md) |
+| P9 | Integration · Hardening · Release | **Завершён** | [P9_CORE_REPORT.md](P9_CORE_REPORT.md), [P9_PLAN.md](P9_PLAN.md), [P9_ACCEPTANCE_MATRIX.md](P9_ACCEPTANCE_MATRIX.md), [P9_RELEASE_GUIDE.md](P9_RELEASE_GUIDE.md), [IADR-0010](adr/IADR-0010-p9-integration-hardening-release.md) |
+| P10 | Desktop App Window (post-1.0) | **Завершён** (P10-01 app-mode окно `--app-window`; P10-02 нативное окно `pixora-desktop-native`; P10-03 проверки и поставка) | [P10_PLAN.md](P10_PLAN.md), [IADR-0011](adr/IADR-0011-p10-desktop-app-window.md), [IADR-0012](adr/IADR-0012-p10-native-window-adapter.md) |
+
+---
+
+## Инженерные ADR (IADR)
+
+| ID | Название | Статус |
+|---|---|---|
+| [IADR-0001](adr/IADR-0001-rust-workspace-and-toolchain.md) | Rust workspace, нулевые зависимости P0, golden/benchmark-инфраструктура | Accepted (19.12.2026) |
+| [IADR-0002](adr/IADR-0002-p1-core-model-decisions.md) | Решения P1: модель, Pixel Engine, цвет и `ModelIr` | Accepted (19.12.2026) |
+| [IADR-0003](adr/IADR-0003-p2-history-and-render-decisions.md) | Решения P2: история/транзакции, CPU-рендер, onion skin и кэш тайлов | Accepted (19.12.2026) |
+| [IADR-0004](adr/IADR-0004-p3-application-api-decisions.md) | Решения P3: Application API (`pixora-app`), lease/TTL/idempotency, preview PNG, headless tools и транзакционная семантика | Accepted (19.12.2026) |
+| [IADR-0005](adr/IADR-0005-p4-mcp-vertical-slice-decisions.md) | Решения P4: `pixora-mcp` — тонкий адаптер, протокол `2026-07-28`, MRTR/`requestState`, Tasks, resources/subscriptions/prompts, parity и границы среза | Accepted (19.12.2026) |
+| [IADR-0006](adr/IADR-0006-p5-tool-engine-animation-rendering-cache.md) | Решения P5: `ToolSession`→примитивы, `erase_stroke`, `PlaybackPlanner`/`PlaybackSession`, playback API/ViewIntent, `PreviewTileCache`/токены, linked cels и ограничения | Accepted (19.12.2026) |
+| [IADR-0007](adr/IADR-0007-p6-file-format-engine-decisions.md) | Решения P6: dependency-free compression/PNG/GIF/ASE/palette codecs, `.pixora` (`ModelIr`-DOCM + PLTE + EXTN, recovery, миграции), FileService/root-jail/атомарность, экспорт и ограничения | Accepted (19.12.2026) |
+| [IADR-0008](adr/IADR-0008-p7-full-mcp-decisions.md) | Решения P7: полный каталог 59 инструментов/docs-as-code, условные подтверждения, rate limit, loopback Streamable HTTP/SSE, CLI/workspace root, archtest-исключение `http.rs` и ограничения (attached/legacy/file-tasks) | Accepted (19.12.2026) |
+| [IADR-0009](adr/IADR-0009-p8-desktop-ui-decisions.md) | Решения P8: `pixora-desktop` (границы зависимостей), in-process `DesktopApp` + loopback web-shell, CPU Canvas View с клиентским LRU/оверлеями, инкрементальный reducer, AI Activity/lease/takeover/staged preview (`include_staged` для UI principal), golden и ограничения (нативный GPU-окно, встроенный MCP endpoint, recovery) | Accepted (19.12.2026) |
+| [IADR-0010](adr/IADR-0010-p9-integration-hardening-release.md) | Решения P9: attached AppHost RPC (loopback TCP JSON-lines + discovery-файл с per-run токеном), `pixora-mcp --attach`, crash-recovery journal (`mark_unsaved`, один снимок на документ), B10/B16, приёмка S01–S28, переносимый unsigned-бандл и остаточные ограничения (stored DEFLATE, один снимок recovery, без инсталлятора/браузерного E2E) | Accepted (20.12.2026) |
+| [IADR-0011](adr/IADR-0011-p10-desktop-app-window.md) | Решения P10-01: app-mode окно Desktop (`--app-window`, Chromium `--app` с выделенным профилем, `PIXORA_DESKTOP_BROWSER`/`PIXORA_DESKTOP_APP_PROFILE_DIR`, archtest-исключение только для `app_window.rs`) и оценка вариантов нативного окна (WebView2/`wry` рекомендуется при пересмотре ограничений) | Accepted (20.12.2026) |
+| [IADR-0012](adr/IADR-0012-p10-native-window-adapter.md) | Решения P10-02: нативное окно `pixora-desktop-native` — отдельный адаптерный крейт `pixora-adapter-native` (`wry` + `tao`, WebView2/WKWebView/WebKitGTK) поверх `pixora-desktop`; внешние зависимости изолированы, archtest и `#![forbid(unsafe_code)]` сохранены, пересматривает §2.2 IADR-0011 | Accepted (20.12.2026) |
+
+> IADR нумеруются отдельно от архитектурных ADR (`../Architecture/adr/ADR-0001…0016`), чтобы не смешивать решения уровня архитектуры и решения уровня реализации/стека.
+
+---
+
+## Правила ведения
+
+- Отчёт этапа фиксирует: что сделано, какие WP закрыты, результаты проверок (fmt/clippy/tests), отклонения от плана/архитектуры, открытые вопросы и следующий шаг.
+- Изменение уже принятого инженерного решения оформляется новым IADR со ссылкой `Supersedes`.
+- Все команды и переменные окружения из отчётов должны быть воспроизводимы из корня репозитория.

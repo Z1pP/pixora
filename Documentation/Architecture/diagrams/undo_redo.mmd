@@ -1,0 +1,92 @@
+flowchart TB
+    subgraph TX["Жизненный цикл явной транзакции (staging overlay + write-lease)"]
+        OPEN["Open<br/>baseRevision · baseSnapshot · lease"]
+        STAGING["Staging<br/>overlay: staged contentId / свойства / структура / selection<br/>read-your-writes внутри; mainline не меняется"]
+        FAILED["Failed<br/>ошибка операции; запись запрещена; commit запрещён"]
+        COMMITTED["Committed<br/>атомарно: revision+1 · одна запись Undo · события · lease освобождён"]
+        ROLLED["RolledBack<br/>overlay отброшен; lease освобождён; mainline не изменён"]
+        EXPIRED["Expired / Revoked<br/>TTL истёк / takeover пользователем"]
+        OPEN -->|"операция с изменениями"| STAGING
+        STAGING -->|"операция с изменениями"| STAGING
+        OPEN -->|"ошибка"| FAILED
+        STAGING -->|"ошибка"| FAILED
+        STAGING -->|"commit_transaction (успех)"| COMMITTED
+        OPEN -->|"commit (no-op)"| COMMITTED
+        FAILED -->|"rollback_transaction"| ROLLED
+        STAGING -->|"rollback_transaction"| ROLLED
+        STAGING -->|"TTL"| EXPIRED
+        OPEN -->|"TTL"| EXPIRED
+        STAGING -->|"revoke_write_lease (takeover)"| EXPIRED
+        OPEN -->|"revoke_write_lease (takeover)"| EXPIRED
+    end
+
+    subgraph COMMIT["Commit (DocumentMutator, эксклюзивная секция)"]
+        C1["Проверка: владелец · Open/Staging · lease активен · expected_revision == baseRevision"]
+        C2["Валидация инвариантов итогового состояния и лимитов"]
+        C3["Применение overlay → новый DocumentSnapshot · revision = baseRevision + 1"]
+        C4{"Были изменения?"}
+        C5["Создать HistoryEntry (undo_n):<br/>Change[] (итог base → final), dirty, origin, label, task_id, transaction_id"]
+        C6["Инвалидация кэшей по dirty · события DocumentCommitted / TransactionCommitted · savedState.isModified=true"]
+        C7["Журнал восстановления (checkpoint + журнал) · освободить lease/overlay"]
+        C1 --> C2 --> C3 --> C4
+        C4 -->|"да"| C5 --> C6 --> C7
+        C4 -->|"нет (no-op, revision не меняется)"| C7
+    end
+
+    COMMITTED -.-> COMMIT
+
+    subgraph HISTORY["Дерево истории (HistoryTree)"]
+        INIT["initial state<br/>currentEntryId = null · revision = 1"]
+        U1["undo_1"]
+        U2["undo_2"]
+        U3["undo_3 (current)"]
+        U2B["undo_2b (ветка после Undo + новой правки)"]
+        INIT --> U1 --> U2 --> U3
+        U2 --> U2B
+    end
+
+    subgraph UDR["Undo / Redo (служебные коммиты)"]
+        UNDO["undo<br/>проверка: lease/нет явной TX · currentEntryId != null<br/>revert(entry.changes) в обратном порядке<br/>revision+1 · текущий = parentId · событие UndoRedoApplied<br/>новая запись НЕ создаётся"]
+        REDO["redo<br/>выбор preferredChild(current) или явный entry_id (непосредственный ребёнок)<br/>apply(entry.changes) · revision+1 · текущий = entry.id"]
+        NONE["NOTHING_TO_UNDO / NOTHING_TO_REDO<br/>TRANSACTION_ACTIVE / WRITE_LEASE_HELD<br/>HISTORY_STATE_MISMATCH"]
+    end
+    U3 --> UNDO
+    U2B --> UNDO
+    UNDO --> REDO
+    UNDO -.-> NONE
+    REDO -.-> NONE
+    U3 -.-> REDO
+
+    subgraph CHANGE["Модель Change"]
+        PCD["PixelContentDelta<br/>baseContentId → contentId · TileDeltaSet (old/new TileRef) · dirtyRegion<br/>revert/apply = замена ссылки contentId (O(1) по пикселям)"]
+        SCMD["StructuralCommand<br/>AddLayer/RemoveLayer/MoveLayer/RenameLayer/SetLayerProperty<br/>AddFrame/RemoveFrame/ReorderFrames/SetFrameDuration<br/>AddCel/RemoveCel/SetCelContent/SetCelPlacement<br/>AddTag/UpdateTag/RemoveTag/SetPalette/UpdatePalette/RelocatePalette/SetSelection"]
+    end
+    U1 -.-> PCD
+    U1 -.-> SCMD
+    C5 -.-> CHANGE
+
+    subgraph MEMORY["Память и компактизация (HistoryMemoryPolicy)"]
+        M1["Бюджеты: maxEntries · softBytes/hardBytes · checkpointEvery · retainSavedPath · maxBranchEntries"]
+        M2["1) Вытеснение записей неактивных веток (кроме current/saved)"]
+        M3["2) Компактизация: checkpoint состояния после cut · удаление записей root..cut ·<br/>дети cut → parentId=null · Undo глубже → NOTHING_TO_UNDO"]
+        M4["3) savedState: entryId/stateHash/lost; isModified по revision/stateHash<br/>selection-only записи (affectsContent=false) не делают документ изменённым"]
+        M5["Refcount тайлов → 0 → освобождение в TileArena / пул"]
+        M1 --> M2 --> M3 --> M4 --> M5
+    end
+    U2 -.-> MEMORY
+
+    subgraph AI["AI-задача и MCP"]
+        T1["begin_transaction(document_id, label, expected_revision, ttl_ms) → transaction_id + write-lease"]
+        T2["N вызовов (draw_*, create_layer, create_frame, ...) в overlay<br/>повторные изменения одного contentId схлопываются"]
+        T3["get_document_preview(transaction_id) — staged preview владельца"]
+        T4["commit_transaction → revision+1 · одна запись undo_n с origin.kind=mcp, task_id, agent"]
+        T5["apply_operations(atomic=true) → одна транзакция/запись; ошибка → полный откат с operation_index · rolled_back=true"]
+        T6["User Undo отменяет всю AI-задачу одной записью; cancel_task/TTL откатывают незакоммиченное"]
+        T1 --> T2 --> T3 --> T4 --> T6
+        T5 --> T4
+    end
+
+    subgraph COAL["Coalescing (UI-серии)"]
+        K1["coalesce_key + окно coalesceWindowMs<br/>текущая unpinned запись того же origin → расширение old..new<br/>revision растёт на каждый commit; Undo отменяет всю серию"]
+    end
+    C5 -.-> COAL

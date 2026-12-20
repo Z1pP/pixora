@@ -1,0 +1,66 @@
+# Builds the release binaries and assembles a portable Pixora bundle with checksums.
+# Usage: .\scripts\package.ps1 [-OutputDir dist] [-SkipBuild]
+param(
+    [string]$OutputDir = "dist",
+    [switch]$SkipBuild
+)
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+Push-Location $root
+try {
+    if (-not $SkipBuild) {
+        Write-Host "==> cargo build --release --locked -p pixora-desktop -p pixora-desktop-native -p pixora-mcp"
+        cargo build --release --locked -p pixora-desktop -p pixora-adapter-native -p pixora-mcp
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    $ext = if ($env:OS -eq "Windows_NT") { ".exe" } else { "" }
+    $desktop = Join-Path $root "target\release\pixora-desktop$ext"
+    $native = Join-Path $root "target\release\pixora-desktop-native$ext"
+    $mcp = Join-Path $root "target\release\pixora-mcp$ext"
+    if (-not (Test-Path $desktop) -or -not (Test-Path $mcp) -or -not (Test-Path $native)) {
+        throw "Release binaries not found under target/release; run without -SkipBuild first."
+    }
+    $desktopVersion = (& $desktop --version) -replace "^pixora-desktop\s+", ""
+    $mcpVersion = (& $mcp --version) -replace "^pixora-mcp\s+", ""
+    $nativeVersion = (& $native --version) -replace "^pixora-desktop-native\s+", ""
+    if ($desktopVersion -ne $mcpVersion -or $desktopVersion -ne $nativeVersion) {
+        throw "Version mismatch between binaries: desktop=$desktopVersion mcp=$mcpVersion native=$nativeVersion"
+    }
+    $os = if ($env:OS -eq "Windows_NT") { "windows" } else { "unix" }
+    $arch = if ($env:PROCESSOR_ARCHITECTURE) { $env:PROCESSOR_ARCHITECTURE.ToLower() } else { "native" }
+    $bundleName = "pixora-$desktopVersion-$os-$arch"
+    $bundle = Join-Path (Join-Path $root $OutputDir) $bundleName
+    if (Test-Path $bundle) { Remove-Item -Recurse -Force $bundle }
+    New-Item -ItemType Directory -Force -Path $bundle | Out-Null
+
+    Copy-Item $desktop (Join-Path $bundle "pixora-desktop$ext")
+    Copy-Item $native (Join-Path $bundle "pixora-desktop-native$ext")
+    Copy-Item $mcp (Join-Path $bundle "pixora-mcp$ext")
+    Copy-Item (Join-Path $root "README.md") $bundle
+    Copy-Item (Join-Path $root "Documentation\Implementation\P8_USER_GUIDE.md") $bundle
+    Copy-Item (Join-Path $root "Documentation\Implementation\P9_RELEASE_GUIDE.md") $bundle
+    Copy-Item (Join-Path $root "Documentation\Implementation\P9_CORE_REPORT.md") $bundle
+    Copy-Item (Join-Path $root "Documentation\Implementation\adr\IADR-0010-p9-integration-hardening-release.md") $bundle
+    Copy-Item (Join-Path $root "Documentation\Implementation\P10_PLAN.md") $bundle
+    Copy-Item (Join-Path $root "Documentation\Implementation\adr\IADR-0011-p10-desktop-app-window.md") $bundle
+    Copy-Item (Join-Path $root "Documentation\Implementation\adr\IADR-0012-p10-native-window-adapter.md") $bundle
+
+    # Smoke-check the packaged binaries.
+    $dv = (& (Join-Path $bundle "pixora-desktop$ext") --version)
+    $nv = (& (Join-Path $bundle "pixora-desktop-native$ext") --version)
+    $mv = (& (Join-Path $bundle "pixora-mcp$ext") --version)
+    if ($LASTEXITCODE -ne 0) { throw "Packaged binary smoke check failed" }
+    Write-Host "Packaged desktop: $dv"
+    Write-Host "Packaged native:  $nv"
+    Write-Host "Packaged mcp:     $mv"
+
+    $lines = Get-ChildItem -File $bundle | Sort-Object Name | ForEach-Object {
+        $hash = (Get-FileHash -Algorithm SHA256 -Path $_.FullName).Hash.ToLower()
+        "$hash  $($_.Name)"
+    }
+    Set-Content -Path (Join-Path $bundle "SHA256SUMS.txt") -Value $lines -Encoding ASCII
+    Write-Host "Bundle ready: $bundle"
+    Write-Host "Checksums:    $(Join-Path $bundle 'SHA256SUMS.txt')"
+} finally {
+    Pop-Location
+}

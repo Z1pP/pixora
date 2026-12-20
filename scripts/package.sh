@@ -1,0 +1,43 @@
+#!/usr/bin/env sh
+# Builds release binaries and assembles a portable Pixora bundle with checksums.
+# Usage: ./scripts/package.sh [output-dir]
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+OUT_DIR=${1:-dist}
+cd "$ROOT"
+cargo build --release --locked -p pixora-desktop -p pixora-adapter-native -p pixora-mcp
+VERSION=$(target/release/pixora-desktop --version | sed 's/^pixora-desktop[[:space:]]*//')
+MCP_VERSION=$(target/release/pixora-mcp --version | sed 's/^pixora-mcp[[:space:]]*//')
+NATIVE_VERSION=$(target/release/pixora-desktop-native --version | sed 's/^pixora-desktop-native[[:space:]]*//')
+if [ "$VERSION" != "$MCP_VERSION" ] || [ "$VERSION" != "$NATIVE_VERSION" ]; then
+  echo "Version mismatch: desktop=$VERSION mcp=$MCP_VERSION native=$NATIVE_VERSION" >&2
+  exit 1
+fi
+OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+ARCH=$(uname -m)
+BUNDLE="$OUT_DIR/pixora-$VERSION-$OS-$ARCH"
+rm -rf "$BUNDLE"
+mkdir -p "$BUNDLE"
+cp target/release/pixora-desktop target/release/pixora-desktop-native target/release/pixora-mcp "$BUNDLE/"
+cp README.md "$BUNDLE/"
+cp Documentation/Implementation/P8_USER_GUIDE.md "$BUNDLE/"
+cp Documentation/Implementation/P9_RELEASE_GUIDE.md "$BUNDLE/"
+cp Documentation/Implementation/P9_CORE_REPORT.md "$BUNDLE/"
+cp Documentation/Implementation/adr/IADR-0010-p9-integration-hardening-release.md "$BUNDLE/"
+cp Documentation/Implementation/P10_PLAN.md "$BUNDLE/"
+cp Documentation/Implementation/adr/IADR-0011-p10-desktop-app-window.md "$BUNDLE/"
+cp Documentation/Implementation/adr/IADR-0012-p10-native-window-adapter.md "$BUNDLE/"
+"$BUNDLE/pixora-desktop" --version
+"$BUNDLE/pixora-desktop-native" --version
+"$BUNDLE/pixora-mcp" --version
+(
+  cd "$BUNDLE"
+  # Hash every bundled file (never SHA256SUMS.txt itself).
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum ./* > ../.pixora-sha256.tmp
+  else
+    shasum -a 256 ./* > ../.pixora-sha256.tmp
+  fi
+  mv ../.pixora-sha256.tmp SHA256SUMS.txt
+)
+echo "Bundle ready: $BUNDLE"

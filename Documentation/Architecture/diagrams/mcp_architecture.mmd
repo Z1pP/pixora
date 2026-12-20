@@ -1,0 +1,73 @@
+flowchart TB
+    subgraph HOST["MCP-хост / AI-агент"]
+        AGENT["LLM-агент"]
+        MCPC["MCP Client (modern 2026-07-28)"]
+        LEGC["Legacy MCP Client (2025-11-25)"]
+    end
+
+    subgraph ADAPTER["pixora-mcp (тонкий адаптер, без графической логики)"]
+        T_STDIO["StdioTransport<br/>newline-delimited JSON-RPC · stdin/stdout · stderr логи · EOF shutdown · cancelled"]
+        T_HTTP["StreamableHttpTransport (modern)<br/>POST /mcp · JSON | request-scoped SSE · loopback bind<br/>bearer · Origin/Host · MCP-Protocol-Version/Mcp-Method/Mcp-Name<br/>без GET/session/Last-Event-ID"]
+        T_LEGACY["Legacy shim 2025-11-25 (опция, выкл.)<br/>initialize · Mcp-Session-Id · GET SSE · server-initiated requests"]
+        DISP["RequestDispatcher<br/>_meta · protocolVersion check · error mapping"]
+        DISC["DiscoveryService<br/>server/discover · capabilities · instructions"]
+        SUBH["SubscriptionHub<br/>subscriptions/listen · acknowledged(subscriptionId)<br/>resources/updated · list_changed · tools/list_changed · tasks"]
+        MRTR["MrtrService<br/>InputRequiredResult · AEAD requestState (principal, tool, args_digest, nonce, TTL)<br/>elicitation только при client capability"]
+        TASKS["TaskBridge<br/>CreateTaskResult · tasks/get · tasks/update · tasks/cancel · notifications/tasks"]
+        PROG["ProgressRelay<br/>progressToken → notifications/progress"]
+        CANC["Cancellation<br/>notifications/cancelled / SSE close → CancelToken"]
+        CAT["Каталог (курируемый, 59 инструментов)<br/>Document 6 · Layer 8 · Drawing 9 · Selection 5 · Animation 7<br/>Palette 6 · History 5 · Export 5 · Inspection 5 · Batch/Tasks/History 4"]
+        RES["ResourceProviders<br/>pixora://document/current... · pixora://documents/{id}/... · pixora://artifacts/{id}"]
+        PRM["PromptProviders<br/>6 сценариев-шаблонов"]
+        POLICY["Policy<br/>PrincipalResolver · ScopeAuthorizer · LimitsAndRateLimiter<br/>ConfirmationPolicy · AuditSink"]
+        PREVB["PreviewBridge<br/>render_preview → image/png content + resource_link"]
+        APPCLIENT["AppHostClient<br/>local authenticated RPC (token/ACL) | embedded AppHost | in-memory test"]
+    end
+
+    subgraph APPHOST["Pixora.AppHost"]
+        API["Pixora Application API<br/>Command/Write · Query · Preview · Subscription · Tasks · Workspace"]
+        STATE["Документы · История · Транзакции/lease · TaskManager/TaskJournal<br/>Contexts · Artifacts · Policy/Audit · Кэши"]
+        CORE["Pixora Core (Document · Pixel · Rendering · Layers · Animation · Tools · History · Color · Formats)"]
+    end
+
+    subgraph EP["Опциональный встроенный endpoint (Desktop)"]
+        HTTP_EMBED["POST /mcp (loopback, bearer)<br/>тот же adapter-слой внутри AppHost"]
+    end
+
+    AGENT --> MCPC
+    AGENT -.-> LEGC
+    MCPC -->|"stdio"| T_STDIO
+    MCPC -->|"Streamable HTTP"| T_HTTP
+    MCPC -.->|"HTTP (modern)"| HTTP_EMBED
+    LEGC -.->|"legacy"| T_LEGACY
+    HTTP_EMBED --> DISP
+
+    T_STDIO --> DISP
+    T_HTTP --> DISP
+    T_LEGACY --> DISP
+    DISP --> DISC
+    DISP --> CAT
+    DISP --> RES
+    DISP --> PRM
+    DISP --> SUBH
+    DISP --> MRTR
+    DISP --> TASKS
+    DISP --> PROG
+    DISP --> CANC
+    DISP --> PREVB
+    CAT --> POLICY
+    RES --> POLICY
+    PRM --> POLICY
+    POLICY --> APPCLIENT
+    TASKS --> APPCLIENT
+    PREVB --> APPCLIENT
+    CANC --> APPCLIENT
+    PROG --> APPCLIENT
+    SUBH --> APPCLIENT
+
+    APPCLIENT -->|"local RPC: только DTO Application API"| API
+    API --> STATE --> CORE
+    STATE -->|"события (seq)"| SUBH
+
+    SEC["Безопасность: bearer/профиль (stdio) · origin/Host · loopback only<br/>scopes: documents:read/create/write/close · files:read/write · export · tasks:read/cancel · workspace:read<br/>lease:revoke НИКОГДА не выдаётся MCP · roots/относительные пути · подтверждения · лимиты/rate limit · аудит"]
+    POLICY -.-> SEC
