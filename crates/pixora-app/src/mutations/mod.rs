@@ -51,6 +51,8 @@ pub(crate) fn is_mutation_op(op: &str) -> bool {
             | "rotate_frame"
             | "replace_color"
             | "copy_region"
+            | "outline_region"
+            | "transform_region"
             | "duplicate_layer"
             | "import_image"
             | "create_selection"
@@ -109,6 +111,8 @@ pub(crate) fn apply(
         "rotate_frame" => transform::op_rotate_frame(env, mutator, params),
         "replace_color" => transform::op_replace_color(env, mutator, params),
         "copy_region" => transform::op_copy_region(env, mutator, params),
+        "outline_region" => transform::op_outline_region(env, mutator, params),
+        "transform_region" => transform::op_transform_region(env, mutator, params),
         "duplicate_layer" => transform::op_duplicate_layer(env, mutator, params),
         "import_image" => import::op_import_image(env, mutator, params),
         "create_selection" => selection::op_create_selection(env, mutator, params),

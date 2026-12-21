@@ -1,4 +1,4 @@
-//! P7 parity tests: every one of the 61 MCP tools is exercised through
+//! P7 parity tests: every one of the 63 MCP tools is exercised through
 //! `tools/call` and compared byte-for-byte (structuredContent) with a direct
 //! Application API call on an identically seeded app.
 //!
@@ -173,7 +173,7 @@ fn rect(x: i64, y: i64, width: i64, height: i64) -> JsonValue {
 }
 
 #[test]
-fn all_61_tools_match_direct_application_api() {
+fn all_63_tools_match_direct_application_api() {
     let (mut sc, ws_api, ws_mcp) = Scenario::new();
 
     let created = sc.call_ok(
@@ -805,6 +805,30 @@ fn all_61_tools_match_direct_application_api() {
     );
 
     sc.call_ok(
+        "outline_region",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("layer_id", base.clone().into()),
+            ("frame_index", 0.into()),
+            ("color", color("#000000FF")),
+            ("thickness", 1.into()),
+            ("connectivity", 4.into()),
+        ]),
+    );
+    sc.call_ok(
+        "transform_region",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("layer_id", base.clone().into()),
+            ("frame_index", 0.into()),
+            ("rect", rect(1, 1, 3, 5)),
+            ("dx", 2.into()),
+            ("dy", 2.into()),
+            ("flip_horizontal", true.into()),
+        ]),
+    );
+
+    sc.call_ok(
         "close_document",
         obj(vec![
             ("document_id", doc.clone().into()),
@@ -819,5 +843,5 @@ fn all_61_tools_match_direct_application_api() {
         missing.is_empty() && extra.is_empty(),
         "coverage mismatch: missing={missing:?} extra={extra:?}"
     );
-    assert_eq!(sc.covered.len(), 61);
+    assert_eq!(sc.covered.len(), 63);
 }

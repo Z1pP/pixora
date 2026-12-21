@@ -366,6 +366,338 @@ fn import_png_replaces_or_overlays_existing_cel() {
     assert_err(&escape, "PATH_NOT_ALLOWED");
 }
 
+fn rect(x: i64, y: i64, width: i64, height: i64) -> JsonValue {
+    obj(vec![
+        ("x", x.into()),
+        ("y", y.into()),
+        ("width", width.into()),
+        ("height", height.into()),
+    ])
+}
+
+#[test]
+fn outline_region_paints_exact_outer_contour_without_overwriting() {
+    let mut app = custom_app(64, 8 << 20, 512);
+    let (doc, layer, frame) = create_rgba(&mut app, 8, 8);
+    assert_ok(&call(
+        &mut app,
+        "draw_rectangle",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("layer_id", layer.clone().into()),
+            ("frame_id", frame.clone().into()),
+            ("rect", rect(2, 2, 2, 2)),
+            ("filled", true.into()),
+            ("color", color("#FF0000")),
+        ]),
+        &ui(),
+    ));
+    // Existing neighboring pixel must be preserved by outline_region.
+    assert_ok(&call(
+        &mut app,
+        "draw_pixel",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("layer_id", layer.clone().into()),
+            ("frame_id", frame.clone().into()),
+            ("x", 1.into()),
+            ("y", 2.into()),
+            ("color", color("#00FF00")),
+        ]),
+        &ui(),
+    ));
+
+    let outline = call(
+        &mut app,
+        "outline_region",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("layer_id", layer.clone().into()),
+            ("frame_id", frame.clone().into()),
+            ("color", color("#000000")),
+            ("thickness", 1.into()),
+            ("connectivity", 4.into()),
+        ]),
+        &ui(),
+    );
+    let outline_data = assert_ok(&outline).clone();
+    assert_eq!(n(&outline_data, "changed.pixels_changed"), 9);
+    assert!(!b(&outline_data, "no_change"));
+    assert_eq!(pixel_hex(&mut app, &doc, 2, 2), "#FF0000");
+    assert_eq!(pixel_hex(&mut app, &doc, 1, 2), "#00FF00");
+    assert_eq!(pixel_hex(&mut app, &doc, 2, 1), "#000000");
+    assert_eq!(pixel_hex(&mut app, &doc, 3, 1), "#000000");
+    assert_eq!(pixel_hex(&mut app, &doc, 2, 4), "#000000");
+    assert_eq!(pixel_hex(&mut app, &doc, 4, 3), "#000000");
+    // The existing green pixel joins the silhouette; its outer neighbors are outlined.
+    assert_eq!(pixel_hex(&mut app, &doc, 1, 1), "#000000");
+    assert_eq!(pixel_hex(&mut app, &doc, 0, 2), "#000000");
+    // 4-connectivity does not fill diagonal corners of the 2x2 block.
+    assert_eq!(pixel_hex(&mut app, &doc, 4, 1), "#00000000");
+
+    // 8-connectivity includes corners; a second call with thickness=2 adds the
+    // next ring and is also usable inside an apply_operations plan.
+    let (doc2, layer2, frame2) = create_rgba(&mut app, 5, 5);
+    let plan = call(
+        &mut app,
+        "apply_operations",
+        obj(vec![
+            ("document_id", doc2.clone().into()),
+            (
+                "operations",
+                JsonValue::array([
+                    obj(vec![
+                        ("op", "draw_pixel".into()),
+                        (
+                            "params",
+                            obj(vec![
+                                ("layer_id", layer2.clone().into()),
+                                ("frame_id", frame2.clone().into()),
+                                ("x", 2.into()),
+                                ("y", 2.into()),
+                                ("color", color("#FF0000")),
+                            ]),
+                        ),
+                    ]),
+                    obj(vec![
+                        ("op", "outline_region".into()),
+                        (
+                            "params",
+                            obj(vec![
+                                ("layer_id", layer2.clone().into()),
+                                ("frame_id", frame2.clone().into()),
+                                ("color", color("#000000")),
+                                ("thickness", 1.into()),
+                                ("connectivity", 8.into()),
+                            ]),
+                        ),
+                    ]),
+                ]),
+            ),
+        ]),
+        &ui(),
+    );
+    assert_ok(&plan);
+    assert_eq!(pixel_hex(&mut app, &doc2, 2, 2), "#FF0000");
+    assert_eq!(pixel_hex(&mut app, &doc2, 1, 1), "#000000");
+    assert_eq!(pixel_hex(&mut app, &doc2, 3, 3), "#000000");
+    let second_ring = call(
+        &mut app,
+        "outline_region",
+        obj(vec![
+            ("document_id", doc2.clone().into()),
+            ("layer_id", layer2.into()),
+            ("frame_id", frame2.into()),
+            ("color", color("#0000FF")),
+            ("thickness", 2.into()),
+            ("connectivity", 8.into()),
+        ]),
+        &ui(),
+    );
+    let second_data = assert_ok(&second_ring).clone();
+    assert_eq!(n(&second_data, "changed.pixels_changed"), 16);
+    assert_eq!(pixel_hex(&mut app, &doc2, 0, 0), "#0000FF");
+    assert_eq!(pixel_hex(&mut app, &doc2, 4, 4), "#0000FF");
+}
+
+#[test]
+fn transform_region_moves_copies_flips_and_copies_between_frames() {
+    let mut app = custom_app(64, 8 << 20, 512);
+    let (doc, layer, frame) = create_rgba(&mut app, 8, 8);
+    let mut pattern = |doc: &str, layer: &str, frame: &str| {
+        call(
+            &mut app,
+            "draw_pixels",
+            obj(vec![
+                ("document_id", doc.into()),
+                ("layer_id", layer.into()),
+                ("frame_id", frame.into()),
+                (
+                    "pixels",
+                    JsonValue::array([
+                        obj(vec![
+                            ("x", 1.into()),
+                            ("y", 1.into()),
+                            ("color", "#FF0000".into()),
+                        ]),
+                        obj(vec![
+                            ("x", 2.into()),
+                            ("y", 1.into()),
+                            ("color", "#00FF00".into()),
+                        ]),
+                        obj(vec![
+                            ("x", 1.into()),
+                            ("y", 2.into()),
+                            ("color", "#0000FF".into()),
+                        ]),
+                        obj(vec![
+                            ("x", 2.into()),
+                            ("y", 2.into()),
+                            ("color", "#FFFF00".into()),
+                        ]),
+                    ]),
+                ),
+            ]),
+            &ui(),
+        )
+    };
+    // Move a 2x2 region by (+2,+2), erasing the source.
+    assert_ok(&pattern(&doc, &layer, &frame));
+    let moved = call(
+        &mut app,
+        "transform_region",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("layer_id", layer.clone().into()),
+            ("frame_id", frame.clone().into()),
+            ("rect", rect(1, 1, 2, 2)),
+            ("dx", 2.into()),
+            ("dy", 2.into()),
+            ("erase_source", true.into()),
+        ]),
+        &ui(),
+    );
+    let moved_data = assert_ok(&moved).clone();
+    assert_eq!(n(&moved_data, "pixels_transformed"), 4);
+    assert!(!b(&moved_data, "no_change"));
+    assert!(moved_data.get("source_changed").is_some_and(JsonValue::is_null));
+    assert_eq!(pixel_hex(&mut app, &doc, 1, 1), "#00000000");
+    assert_eq!(pixel_hex(&mut app, &doc, 2, 2), "#00000000");
+    assert_eq!(pixel_hex(&mut app, &doc, 3, 3), "#FF0000");
+    assert_eq!(pixel_hex(&mut app, &doc, 4, 3), "#00FF00");
+    assert_eq!(pixel_hex(&mut app, &doc, 3, 4), "#0000FF");
+    assert_eq!(pixel_hex(&mut app, &doc, 4, 4), "#FFFF00");
+
+    // Copy with horizontal flip: source stays intact, destination is mirrored.
+    let flipped = call(
+        &mut app,
+        "transform_region",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("layer_id", layer.clone().into()),
+            ("frame_id", frame.clone().into()),
+            ("rect", rect(3, 3, 2, 2)),
+            ("dx", 2.into()),
+            ("dy", 0.into()),
+            ("flip_horizontal", true.into()),
+        ]),
+        &ui(),
+    );
+    assert_ok(&flipped);
+    assert_eq!(pixel_hex(&mut app, &doc, 3, 3), "#FF0000");
+    assert_eq!(pixel_hex(&mut app, &doc, 5, 3), "#00FF00");
+    assert_eq!(pixel_hex(&mut app, &doc, 6, 3), "#FF0000");
+    assert_eq!(pixel_hex(&mut app, &doc, 6, 4), "#0000FF");
+
+    // Rotate a 2x2 region 90 degrees clockwise in place.
+    let (doc2, layer2, frame2) = create_rgba(&mut app, 4, 4);
+    assert_ok(&call(
+        &mut app,
+        "draw_pixels",
+        obj(vec![
+            ("document_id", doc2.clone().into()),
+            ("layer_id", layer2.clone().into()),
+            ("frame_id", frame2.clone().into()),
+            (
+                "pixels",
+                JsonValue::array([
+                    obj(vec![
+                        ("x", 1.into()),
+                        ("y", 1.into()),
+                        ("color", "#FF0000".into()),
+                    ]),
+                    obj(vec![
+                        ("x", 2.into()),
+                        ("y", 1.into()),
+                        ("color", "#00FF00".into()),
+                    ]),
+                    obj(vec![
+                        ("x", 1.into()),
+                        ("y", 2.into()),
+                        ("color", "#0000FF".into()),
+                    ]),
+                ]),
+            ),
+        ]),
+        &ui(),
+    ));
+    let rotated = call(
+        &mut app,
+        "transform_region",
+        obj(vec![
+            ("document_id", doc2.clone().into()),
+            ("layer_id", layer2.clone().into()),
+            ("frame_id", frame2.clone().into()),
+            ("rect", rect(1, 1, 2, 2)),
+            ("angle", 90.into()),
+            ("erase_source", true.into()),
+        ]),
+        &ui(),
+    );
+    assert_ok(&rotated);
+    assert_eq!(pixel_hex(&mut app, &doc2, 1, 1), "#0000FF");
+    assert_eq!(pixel_hex(&mut app, &doc2, 2, 1), "#FF0000");
+    assert_eq!(pixel_hex(&mut app, &doc2, 2, 2), "#00FF00");
+    assert_eq!(pixel_hex(&mut app, &doc2, 1, 2), "#00000000");
+
+    // Copy the region to a duplicated frame; the source frame stays unchanged.
+    let (doc3, layer3, frame3) = create_rgba(&mut app, 4, 4);
+    assert_ok(&call(
+        &mut app,
+        "draw_pixel",
+        obj(vec![
+            ("document_id", doc3.clone().into()),
+            ("layer_id", layer3.clone().into()),
+            ("frame_id", frame3.clone().into()),
+            ("x", 1.into()),
+            ("y", 1.into()),
+            ("color", color("#FF0000")),
+        ]),
+        &ui(),
+    ));
+    let duplicated = call(
+        &mut app,
+        "duplicate_frame",
+        obj(vec![
+            ("document_id", doc3.clone().into()),
+            ("source_frame", obj(vec![("frame_id", frame3.clone().into())])),
+            ("mode", "copy".into()),
+        ]),
+        &ui(),
+    );
+    let dup_data = assert_ok(&duplicated).clone();
+    let frame4 = s(&dup_data, "frame_id").to_string();
+    let copied = call(
+        &mut app,
+        "transform_region",
+        obj(vec![
+            ("document_id", doc3.clone().into()),
+            ("layer_id", layer3.clone().into()),
+            ("frame_id", frame3.clone().into()),
+            ("dest_frame_id", frame4.clone().into()),
+            ("rect", rect(1, 1, 1, 1)),
+            ("dx", 2.into()),
+            ("dy", 1.into()),
+        ]),
+        &ui(),
+    );
+    assert_ok(&copied);
+    assert_eq!(pixel_hex(&mut app, &doc3, 1, 1), "#FF0000");
+    let frame4_pixel = call(
+        &mut app,
+        "get_pixel",
+        obj(vec![
+            ("document_id", doc3.clone().into()),
+            ("layer_id", layer3.into()),
+            ("frame_id", frame4.into()),
+            ("x", 3.into()),
+            ("y", 2.into()),
+        ]),
+        &ui(),
+    );
+    assert_eq!(s(assert_ok(&frame4_pixel), "pixel.color.hex"), "#FF0000");
+}
+
 #[test]
 fn transform_ops_are_available_inside_apply_operations() {
     let mut app = custom_app(64, 8 << 20, 512);

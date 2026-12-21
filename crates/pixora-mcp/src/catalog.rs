@@ -1,5 +1,5 @@
-//! Full MCP tool catalog (61 tools: 59 v1.0 tools + batch draw and PNG import
-//! post-1.0 extensions) and JSON Schemas.
+//! Full MCP tool catalog (63 tools: 59 v1.0 tools + batch draw, PNG import,
+//! automatic outline and region transform post-1.0 extensions) and JSON Schemas.
 //!
 //! Every tool is a thin facade over one `PixoraApp::execute` operation whose
 //! name equals the tool name. Schemas follow `14_MCP_TOOLS_SPECIFICATION.md`
@@ -414,8 +414,8 @@ fn p_transparent_or_color(desc: &str) -> JsonValue {
     ])
 }
 
-/// Canonical specification order of all 61 MCP tools.
-const TOOL_ORDER: [&str; 61] = [
+/// Canonical specification order of all 63 MCP tools.
+const TOOL_ORDER: [&str; 63] = [
     "create_document",
     "open_document",
     "close_document",
@@ -477,12 +477,14 @@ const TOOL_ORDER: [&str; 61] = [
     "cancel_task",
     "draw_pixels",
     "import_image",
+    "outline_region",
+    "transform_region",
 ];
 
 /// Returns the complete MCP tool catalog in deterministic `tools/list` order.
 #[allow(clippy::vec_init_then_push)]
 pub fn catalog() -> Vec<ToolDef> {
-    let mut tools = Vec::with_capacity(61);
+    let mut tools = Vec::with_capacity(63);
 
     tools.push(ToolDef {
         name: "create_document",
@@ -1087,7 +1089,7 @@ pub fn catalog() -> Vec<ToolDef> {
     tools.push(ToolDef {
         name: "apply_operations",
         title: "Apply operation plan",
-        description: "Execute a batch plan over one document: atomic (default; one Undo entry, full rollback on error) or atomic=false (auto-transaction per operation). Supported ops include draw_pixels, import_image, flip_layer, flip_frame, rotate_layer, rotate_frame, replace_color, copy_region, duplicate_layer and all standard mutating tools. background=true executes via TaskJournal; with MCP Tasks capability it returns a CreateTaskResult.",
+        description: "Execute a batch plan over one document: atomic (default; one Undo entry, full rollback on error) or atomic=false (auto-transaction per operation). Supported ops include draw_pixels, import_image, outline_region, transform_region, flip_layer, flip_frame, rotate_layer, rotate_frame, replace_color, copy_region, duplicate_layer and all standard mutating tools. background=true executes via TaskJournal; with MCP Tasks capability it returns a CreateTaskResult.",
         input_schema: input_schema(
             vec![
                 ("document_id", p_document_id()),
@@ -2337,6 +2339,73 @@ pub fn catalog() -> Vec<ToolDef> {
         task_capable: false,
     });
 
+    tools.push(ToolDef {
+        name: "outline_region",
+        title: "Outline region",
+        description: "Paint an exact outer outline around all non-empty pixels of the target cel (layer/frame) in one edit: only previously empty pixels at 1..8 px distance are filled, existing pixels are never overwritten. Use after drawing a single connected silhouette to get a consistent thin outline without manual casing polygons. connectivity=4 (default) gives a thin pixel-art contour; connectivity=8 includes diagonal corners. Also usable inside apply_operations.",
+        input_schema: input_schema(
+            vec![
+                ("document_id", p_document_id()),
+                ("color", p_color("Outline color.")),
+                ("thickness", with_default(p_int(1, 8, "Outline thickness in pixels (distance rings)."), 1.into())),
+                ("connectivity", with_default(p_int_enum(&[4, 8], "Neighborhood: 4 = thin edge-connected contour; 8 = includes diagonal corners."), 4.into())),
+                ("opacity", p_opacity()),
+                ("ink", p_ink()),
+                ("clip_to_selection", with_default(p_bool("Clip outline pixels to the active selection."), true.into())),
+                ("layer_id", p_layer_id()),
+                ("frame_id", p_frame_id()),
+                ("frame_index", p_frame_index()),
+                ("transaction_id", p_transaction_id()),
+                ("expected_revision", p_expected_revision()),
+                ("idempotency_key", p_idempotency_key()),
+                ("context_id", p_context_id()),
+            ],
+            &["document_id", "color"],
+        ),
+        output_schema: output_schema("Outline result: document_id, changed {layer_id, frame_id, content_id, dirty_region, pixels_changed}, no_change, color_used, warnings."),
+        read_only: false,
+        destructive: false,
+        idempotent: false,
+        required_scope: scope::DOCUMENTS_WRITE,
+        task_capable: false,
+    });
+
+    tools.push(ToolDef {
+        name: "transform_region",
+        title: "Transform region",
+        description: "Move, copy, flip or rotate (0/90/180/270 clockwise around the region center) a rectangular region of pixels within or between layers/frames in one edit. Reads the rect snapshot, rotates then applies flips, translates by dx/dy and writes non-transparent pixels to the destination (defaults to the source). erase_source=true clears the source rect first (true move). Rejects the background destination; clipped to canvas and selection. Also usable inside apply_operations.",
+        input_schema: input_schema(
+            vec![
+                ("document_id", p_document_id()),
+                ("rect", p_region_rect("Source rectangle; clipped to the canvas.")),
+                ("dx", with_default(p_int(-1_000_000, 1_000_000, "Horizontal offset applied to the transformed destination region."), 0.into())),
+                ("dy", with_default(p_int(-1_000_000, 1_000_000, "Vertical offset applied to the transformed destination region."), 0.into())),
+                ("angle", with_default(p_int_enum(&[0, 90, 180, 270], "Clockwise rotation around the region center (90/270 swap width and height)."), 0.into())),
+                ("flip_horizontal", with_default(p_bool("Mirror the transformed region horizontally."), false.into())),
+                ("flip_vertical", with_default(p_bool("Mirror the transformed region vertically."), false.into())),
+                ("erase_source", with_default(p_bool("Clear the source rectangle before writing the destination (true move)."), false.into())),
+                ("clip_to_selection", with_default(p_bool("Clip erase and write pixels to the active selection."), true.into())),
+                ("layer_id", p_layer_id()),
+                ("frame_id", p_frame_id()),
+                ("frame_index", p_frame_index()),
+                ("dest_layer_id", p_layer_id()),
+                ("dest_frame_id", p_frame_id()),
+                ("dest_frame_index", p_frame_index()),
+                ("transaction_id", p_transaction_id()),
+                ("expected_revision", p_expected_revision()),
+                ("idempotency_key", p_idempotency_key()),
+                ("context_id", p_context_id()),
+            ],
+            &["document_id", "rect"],
+        ),
+        output_schema: output_schema("Region transform result: document_id, changed {layer_id, frame_id, content_id, dirty_region, pixels_changed}, source_changed (changed object or null), no_change, pixels_transformed, warnings."),
+        read_only: false,
+        destructive: false,
+        idempotent: false,
+        required_scope: scope::DOCUMENTS_WRITE,
+        task_capable: false,
+    });
+
     tools.sort_by_key(|tool| {
         TOOL_ORDER
             .iter()
@@ -2363,7 +2432,7 @@ mod tests {
     #[test]
     fn catalog_names_unique_and_schemas_strict_with_definitions() {
         let tools = catalog();
-        assert_eq!(tools.len(), 61);
+        assert_eq!(tools.len(), 63);
         assert_eq!(
             tools.iter().map(|tool| tool.name).collect::<Vec<_>>(),
             TOOL_ORDER.to_vec()
@@ -2396,7 +2465,9 @@ mod tests {
         assert!(find_tool(&tools, "draw_pixel").is_some());
         assert!(find_tool(&tools, "draw_pixels").is_some());
         assert!(find_tool(&tools, "import_image").is_some());
+        assert!(find_tool(&tools, "outline_region").is_some());
+        assert!(find_tool(&tools, "transform_region").is_some());
         assert!(find_tool(&tools, "missing").is_none());
-        assert_eq!(catalog_len(), 61);
+        assert_eq!(catalog_len(), 63);
     }
 }

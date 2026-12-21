@@ -8,7 +8,7 @@
 
 ### 1.1. Состав каталога
 
-Каталог v1.0 содержит **59 уникальных инструментов**; post-1.0 расширения добавляют **`draw_pixels`** и **`import_image`** (итого 61 в текущем каталоге):
+Каталог v1.0 содержит **59 уникальных инструментов**; post-1.0 расширения добавляют **`draw_pixels`**, **`import_image`**, **`outline_region`** и **`transform_region`** (итого 63 в текущем каталоге):
 
 - **55 инструментов**, перечисленных в ТЗ (9 групп; `get_pixel` указан и в Drawing, и в Inspection — это **один** инструмент, описанный в §4.8);
 - **4 вспомогательных инструмента**: `apply_operations` (атомарный массовый план), `get_history` (история/состояние Undo/Redo), `get_task_status` и `cancel_task` (фоновые задачи для клиентов без MCP Tasks extension и для единообразия).
@@ -2763,8 +2763,8 @@ meta: {
 **Разрешённые операции в `operations[].op` (v1.0):**
 
 - **Layer:** `create_layer`, `delete_layer`, `rename_layer`, `move_layer`, `set_layer_visibility`, `set_layer_opacity`, `set_layer_blend_mode`, `set_layer_properties`;
-- **Drawing:** `draw_pixel`, `draw_pixels` (пакет пикселей/горизонтальных runs), `draw_line`, `draw_rectangle`, `draw_ellipse`, `draw_polygon`, `fill_area`, `erase_area`, `move_layer_content`, `draw_polyline` (API-примитив);
-- **Transforms/Copy (API-примитивы внутри плана):** `flip_layer` (`axis: horizontal|vertical`), `rotate_layer` (`angle: 90|180|270`, 90/270 требуют квадратный холст), `flip_frame`, `rotate_frame`, `replace_color` (`from`/`to` ColorValue или hex-строка), `copy_region` (`rect`, `dest_x`, `dest_y`, опционально `dest_layer_id`/`dest_frame_id`/`dest_frame_index`, `flip_horizontal`, `flip_vertical`, `include_transparent`), `duplicate_layer`;
+- **Drawing:** `draw_pixel`, `draw_pixels` (пакет пикселей/горизонтальных runs), `outline_region` (автоматическая внешняя обводка существующего cel на 1..8 px), `draw_line`, `draw_rectangle`, `draw_ellipse`, `draw_polygon`, `fill_area`, `erase_area`, `move_layer_content`, `draw_polyline` (API-примитив);
+- **Transforms/Copy (API-примитивы внутри плана):** `flip_layer` (`axis: horizontal|vertical`), `rotate_layer` (`angle: 90|180|270`, 90/270 требуют квадратный холст), `flip_frame`, `rotate_frame`, `replace_color` (`from`/`to` ColorValue или hex-строка), `copy_region` (`rect`, `dest_x`, `dest_y`, опционально `dest_layer_id`/`dest_frame_id`/`dest_frame_index`, `flip_horizontal`, `flip_vertical`, `include_transparent`), `transform_region` (`rect`, `dx`/`dy`, `angle: 0|90|180|270`, `flip_horizontal`/`flip_vertical`, `erase_source`, опционально `dest_layer_id`/`dest_frame_id`/`dest_frame_index`), `duplicate_layer`;
 - **Import:** `import_image` (PNG из workspace root в слой/кадр: `mode=replace|overlay`);
 - **Selection:** `create_selection`, `clear_selection`, `invert_selection`, `move_selection`, `delete_selection_content`;
 - **Animation:** `create_frame`, `delete_frame`, `duplicate_frame`, `reorder_frames`, `set_frame_duration`, `set_frame_durations`, `create_animation_tag`, `update_animation_tag`, `delete_animation_tag`;
@@ -2951,7 +2951,7 @@ meta: {
 
 - **Параметры вне v1.0** (не входят в схемы, передача → `INVALID_ARGUMENT`/`UNSUPPORTED_PARAMETER`): `corner_radius`, `rotation` (фигуры), `feather`/`anti_alias` (выделение), `dither != "none"` (GIF), `gradient`, `edit_linked`, `subtags`, `split_layers`, `split_tags`, `merge_duplicates`, `trim_by_grid`, `from_tilesets`, `filename_format`, `remap_pixels`/`map_to_palette` (P1), `layer_ids` в `duplicate_frame` (P1), выбор подмножества кадров в `export_ase` (P1), `color_mode`-конверсия существующего документа (P1), `sample_color.channel` кроме RGBA (P1), `draw_polyline` как MCP-инструмент (только API-примитив в `apply_operations`).
 - **Несколько операций за один вызов** без явной транзакции: только `apply_operations`; остальные инструменты = одна операция.
-- **Все 61 инструмент** доступны в `tools/list` (с учётом scopes principal’а); read-only principal получает только читающие/preview/экспорт (если разрешён экспорт) инструменты.
+- **Все 63 инструмента** доступны в `tools/list` (с учётом scopes principal’а); read-only principal получает только читающие/preview/экспорт (если разрешён экспорт) инструменты.
 - **Лимиты по умолчанию** (политики, настраиваемые; не perf-обещания): preview 1024×1024 / 2 МиБ; onion skin ≤8 призраков; страницы 50–200; план ≤2000 операций; палитра ≤256; полигон ≤1024 точек; TTL транзакции 5 мин / max 30 мин; TTL задач — 1 ч (пример); лимиты файлов/холста/памяти/rate — конфигурация (`18_PERFORMANCE_ARCHITECTURE.md`, `16_MCP_SECURITY.md`).
 - **Детерминизм:** при одинаковых аргументах, ревизии и конфигурации ответы (включая PNG-байты preview/export) детерминированы; `request_id`/временные метки — единственные варьирующиеся поля.
 
@@ -3019,6 +3019,97 @@ meta: {
 ```
 
 **Ответ (`data`):** `{document_id, revision, undo_entry_id, layer_id, frame_id, path, format:"png", width, height, x, y, mode, changed {layer_id, frame_id, content_id, dirty_region, pixels_changed}, no_change, warnings}`.
+
+### 12.5. `outline_region`
+
+**Группа:** Drawing (post-1.0) · **Аннотации:** `readOnlyHint:false`, `destructiveHint:false`, `idempotentHint:false` · **Транзакция:** авто-транзакция или `transaction_id`; также допустим внутри `apply_operations`.
+
+**Назначение:** автоматически нарисовать точную внешнюю обводку вокруг всех непустых пикселей целевого cel (слой/кадр) за одну правку. Заполняются только ранее пустые пиксели на расстоянии `1..thickness` px; существующие пиксели никогда не перезаписываются. `connectivity=4` (по умолчанию) даёт тонкий пиксель-арт контур без диагональных утолщений, `connectivity=8` включает диагональные углы. Инструмент предназначен для workflow «сначала единый замкнутый силуэт (например, рукав + кисть на отдельном слое), затем автообводка 1 px» вместо ручного построения увеличенных casing-полигонов. `color` — объект `ColorValue` (hex/rgba/palette_index).
+
+**Input schema:**
+
+```json
+{
+  "type": "object", "additionalProperties": false,
+  "required": ["document_id", "color"],
+  "properties": {
+    "document_id": { "$ref": "#/$defs/DocumentId" },
+    "color": { "$ref": "#/$defs/ColorValue" },
+    "thickness": { "type": "integer", "minimum": 1, "maximum": 8, "default": 1 },
+    "connectivity": { "type": "integer", "enum": [4, 8], "default": 4 },
+    "opacity": { "type": "integer", "minimum": 0, "maximum": 255, "default": 255 },
+    "ink": { "$ref": "#/$defs/Ink" },
+    "clip_to_selection": { "type": "boolean", "default": true },
+    "layer_id": { "$ref": "#/$defs/LayerId" },
+    "frame_id": { "$ref": "#/$defs/FrameId" },
+    "frame_index": { "type": "integer", "minimum": 0 },
+    "transaction_id": { "$ref": "#/$defs/TransactionId" },
+    "expected_revision": { "type": "integer", "minimum": 1 },
+    "idempotency_key": { "$ref": "#/$defs/IdempotencyKey" },
+    "context_id": { "$ref": "#/$defs/ContextId" }
+  }
+}
+```
+
+**Ответ (`data`):** `{document_id, revision, undo_entry_id, changed {layer_id, frame_id, content_id, dirty_region, pixels_changed}, no_change, color_used, warnings}`.
+
+**Ошибки:** общие для мутирующих инструментов + `LAYER_NOT_FOUND`, `FRAME_NOT_FOUND`, `LAYER_LOCKED`, `CONFLICT`, `INVALID_COLOR`, `COLOR_MISMATCH`, `UNSUPPORTED_COLOR_MODE`, `INVALID_ARGUMENT` (`thickness` вне 1..8, `connectivity` не 4/8), `LIMIT_EXCEEDED` (размер/память/время).
+
+**Ограничения и условия:** пустой cel → `no_change:true`; повторный вызов с теми же параметрами обычно `no_change:true`, так как обводка уже непустая; фон-слой не перезаписывается (его пиксели уже непустые); результат зависит от всех непустых пикселей cel, поэтому конечности/детали для отдельной обводки стоит держать на отдельном слое.
+
+**Пример вызова:**
+
+```json
+{ "name": "outline_region", "arguments": { "document_id": "doc_01J9Z3K7", "layer_id": "lyr_arm", "frame_index": 2, "color": { "hex": "#16131CFF" }, "thickness": 1, "connectivity": 4 } }
+```
+
+### 12.6. `transform_region`
+
+**Группа:** Transform (post-1.0) · **Аннотации:** `readOnlyHint:false`, `destructiveHint:false`, `idempotentHint:false` · **Транзакция:** авто-транзакция или `transaction_id`; также допустим внутри `apply_operations`.
+
+**Назначение:** перенос, копирование, отражение и поворот на 90° прямоугольного участка пикселей внутри одного или между разными слоями/кадрами за одну правку. Снимок `rect` читается до изменений, затем поворачивается по часовой стрелке на `angle` вокруг центра области (90/270 меняют ширину и высоту), после чего применяются `flip_horizontal`/`flip_vertical`, смещение `dx`/`dy` и запись непрозрачных пикселей в приёмник (по умолчанию совпадает с источником). `erase_source=true` сначала очищает исходный прямоугольник (истинный перенос). Приёмник-фон-слой запрещён; запись и очистка обрезаются холстом и выделением. Инструмент позволяет переиспользовать готовую руку/кисть/деталь между кадрами без перерисовки координат.
+
+**Input schema:**
+
+```json
+{
+  "type": "object", "additionalProperties": false,
+  "required": ["document_id", "rect"],
+  "properties": {
+    "document_id": { "$ref": "#/$defs/DocumentId" },
+    "rect": { "$ref": "#/$defs/Rect" },
+    "dx": { "type": "integer", "minimum": -1000000, "maximum": 1000000, "default": 0 },
+    "dy": { "type": "integer", "minimum": -1000000, "maximum": 1000000, "default": 0 },
+    "angle": { "type": "integer", "enum": [0, 90, 180, 270], "default": 0 },
+    "flip_horizontal": { "type": "boolean", "default": false },
+    "flip_vertical": { "type": "boolean", "default": false },
+    "erase_source": { "type": "boolean", "default": false },
+    "clip_to_selection": { "type": "boolean", "default": true },
+    "layer_id": { "$ref": "#/$defs/LayerId" },
+    "frame_id": { "$ref": "#/$defs/FrameId" },
+    "frame_index": { "type": "integer", "minimum": 0 },
+    "dest_layer_id": { "$ref": "#/$defs/LayerId" },
+    "dest_frame_id": { "$ref": "#/$defs/FrameId" },
+    "dest_frame_index": { "type": "integer", "minimum": 0 },
+    "transaction_id": { "$ref": "#/$defs/TransactionId" },
+    "expected_revision": { "type": "integer", "minimum": 1 },
+    "idempotency_key": { "$ref": "#/$defs/IdempotencyKey" },
+    "context_id": { "$ref": "#/$defs/ContextId" }
+  }
+}
+```
+
+**Ответ (`data`):** `{document_id, revision, undo_entry_id, changed {layer_id, frame_id, content_id, dirty_region, pixels_changed}, source_changed (объект changed или null), no_change, pixels_transformed, warnings}`. При совпадении источника и приёмника `changed` учитывает и очистку, и запись; `source_changed` равен `null`. При разных целях и `erase_source=true` `source_changed` описывает очистку исходного cel.
+
+**Ошибки:** общие для мутирующих инструментов + `LAYER_NOT_FOUND`, `FRAME_NOT_FOUND`, `LAYER_LOCKED`, `CONFLICT` (группа/фон/скрытый слой), `INVALID_COORDINATES`, `INVALID_ARGUMENT` (`angle` не 0/90/180/270, `dest_frame_id` и `dest_frame_index` одновременно), `LIMIT_EXCEEDED`.
+
+**Ограничения и условия:** пустой источник/область вне холста или всё вышло за холст/выделение → `no_change:true` (при `erase_source=true` исходный прямоугольник всё равно очищается в пределах выделения/холста); прозрачные пиксели источника не перезаписывают приёмник; порядок преобразований: поворот → отражения → смещение.
+
+**Пример вызова:**
+
+```json
+{ "name": "transform_region", "arguments": { "document_id": "doc_01J9Z3K7", "layer_id": "lyr_arm", "frame_index": 0, "rect": { "x": 96, "y": 40, "width": 20, "height": 12 }, "dest_frame_index": 1, "dx": 2, "dy": -3, "flip_horizontal": true } }
+```
 
 ---
 

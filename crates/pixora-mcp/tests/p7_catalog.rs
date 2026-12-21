@@ -136,10 +136,10 @@ fn list_all_names(test: &mut McpTest, caps_value: JsonValue) -> Vec<String> {
 #[test]
 fn catalog_matches_tool_specification_docs_as_code() {
     let sections = spec_sections();
-    assert_eq!(sections.len(), 61, "specification must define 61 tools");
+    assert_eq!(sections.len(), 63, "specification must define 63 tools");
     let tools = catalog();
-    assert_eq!(tools.len(), 61);
-    assert_eq!(catalog_len(), 61);
+    assert_eq!(tools.len(), 63);
+    assert_eq!(catalog_len(), 63);
     let spec_names: Vec<&str> = sections.iter().map(|section| section.name.as_str()).collect();
     let catalog_names: Vec<&str> = tools.iter().map(|tool| tool.name).collect();
     assert_eq!(catalog_names, spec_names, "catalog order must match spec 14");
@@ -363,7 +363,7 @@ fn catalog_exposure_matches_profiles_and_scopes() {
     ];
     let mut artist = artist_server();
     let artist_names = list_all_names(&mut artist, caps_value.clone());
-    assert_eq!(artist_names.len(), 61);
+    assert_eq!(artist_names.len(), 63);
     assert_eq!(viewer_expected.len(), 14);
     assert_eq!(exporter_expected.len(), 19);
 
@@ -416,7 +416,7 @@ fn catalog_exposure_matches_profiles_and_scopes() {
 
 #[test]
 fn tools_list_pagination_supports_50_and_100_page_sizes() {
-    // Explicit 50-tool page size: 50 + 11 deterministic tools.
+    // Explicit 50-tool page size: 50 + 13 deterministic tools.
     let mut t = build_server(
         pixora_app::Policy::for_tests(),
         Profile::Artist,
@@ -450,11 +450,13 @@ fn tools_list_pagination_supports_50_and_100_page_sizes() {
     );
     let second_result = response_result(&find_response(&second, 2)).clone();
     let second_tools = second_result.get("tools").and_then(JsonValue::as_array).unwrap();
-    assert_eq!(second_tools.len(), 11);
+    assert_eq!(second_tools.len(), 13);
     assert!(second_result.get("nextCursor").is_none());
     assert_eq!(s(&second_tools[8], "name"), "cancel_task");
     assert_eq!(s(&second_tools[9], "name"), "draw_pixels");
     assert_eq!(s(&second_tools[10], "name"), "import_image");
+    assert_eq!(s(&second_tools[11], "name"), "outline_region");
+    assert_eq!(s(&second_tools[12], "name"), "transform_region");
     // The cursor encodes catalog version; altering it fails cleanly.
     let bad = send(
         &mut t.server,
@@ -467,7 +469,7 @@ fn tools_list_pagination_supports_50_and_100_page_sizes() {
     );
     assert_rpc_error(&find_response(&bad, 3), -32602);
 
-    // Policy max page size 100: all 61 tools in one page.
+    // Policy max page size 100: all 63 tools in one page.
     let mut wide = build_server(
         pixora_app::Policy::for_tests(),
         Profile::Artist,
@@ -483,6 +485,6 @@ fn tools_list_pagination_supports_50_and_100_page_sizes() {
     );
     let result = response_result(&find_response(&msgs, 4)).clone();
     let tools = result.get("tools").and_then(JsonValue::as_array).unwrap();
-    assert_eq!(tools.len(), 61);
+    assert_eq!(tools.len(), 63);
     assert!(result.get("nextCursor").is_none());
 }
