@@ -470,7 +470,7 @@ fn web_server_loopback_tcp_and_cli_smoke() {
             "error",
         ])
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("spawn server");
     let stdout = child.stdout.take().expect("piped stdout");
@@ -478,10 +478,14 @@ fn web_server_loopback_tcp_and_cli_smoke() {
     let mut line = String::new();
     reader.read_line(&mut line).expect("read URL line");
     let url = line.trim();
-    assert!(
-        url.starts_with("Pixora Desktop UI: http://127.0.0.1:"),
-        "url {url:?}"
-    );
+    if !url.starts_with("Pixora Desktop UI: http://127.0.0.1:") {
+        let _ = child.kill();
+        let mut stderr = String::new();
+        if let Some(mut handle) = child.stderr.take() {
+            let _ = std::io::Read::read_to_string(&mut handle, &mut stderr);
+        }
+        panic!("server did not print URL (stdout={line:?}, stderr={stderr:?})");
+    }
     assert!(url.contains("#token="), "url {url:?}");
     let addr_part = url
         .trim_start_matches("Pixora Desktop UI: http://")

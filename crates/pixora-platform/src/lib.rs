@@ -183,6 +183,23 @@ mod platform {
         String::from_utf16_lossy(&units)
     }
 
+    /// Finds the DACL SDDL line in an `icacls /save` UTF-16 dump.
+    ///
+    /// The first line is a path/file name and may itself start with `D:` when
+    /// the workspace/temp directory is on drive D:. SDDL DACL lines start
+    /// with `D:` followed by ASCII control flags (`P`, `A`, `I`, ...) and
+    /// optional ACEs, never a drive separator.
+    pub(super) fn find_dacl_sddl(text: &str) -> Option<&str> {
+        text.lines().map(str::trim).find(|line| {
+            let Some(rest) = line.strip_prefix("D:") else {
+                return false;
+            };
+            let flags_end = rest.find('(').unwrap_or(rest.len());
+            let flags = &rest[..flags_end];
+            !flags.is_empty() && flags.chars().all(|ch| ch.is_ascii_alphabetic())
+        })
+    }
+
     fn current_identity() -> io::Result<(String, String)> {
         let loaded = IDENTITY.get_or_init(|| {
             let output = Command::new(whoami_executable())
@@ -317,7 +334,7 @@ mod platform {
             )
         })?;
         let text = decode_utf16le(&bytes);
-        let Some(sddl) = text.lines().map(str::trim).find(|line| line.starts_with("D:")) else {
+        let Some(sddl) = find_dacl_sddl(&text) else {
             return Err(invalid_permissions(path, "ACL is missing for"));
         };
         let rest = &sddl[2..];
@@ -619,6 +636,19 @@ mod tests {
         let error = read_private_file(&file, 4).expect_err("oversize read");
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn acl_dump_parser_ignores_drive_letter_path_lines() {
+        let dump = "D:\\a\\_temp\\pixora-desktop\\instances\r\nD:PAI(A;OICI;FA;;;S-1-5-21-1)\r\n";
+        assert_eq!(
+            platform::find_dacl_sddl(dump),
+            Some("D:PAI(A;OICI;FA;;;S-1-5-21-1)")
+        );
+        let file_dump = "D:PAI(A;;FA;;;S-1-5-21-1)";
+        assert_eq!(platform::find_dacl_sddl(file_dump), Some(file_dump));
+        assert!(platform::find_dacl_sddl("D:\\a\\_temp\\x\r\nE:AI(A;;FA;;;S-1-5-21-1)").is_none());
     }
 
     #[test]
