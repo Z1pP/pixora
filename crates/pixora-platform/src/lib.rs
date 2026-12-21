@@ -8,9 +8,12 @@
 //!
 //! * Unix: directories are mode `0700`, files are mode `0600`, and owner uid is
 //!   verified against the current effective uid.
-//! * Windows: owner is verified through `cmd /u dir /q` and the DACL is set and
-//!   verified through `icacls` (protected DACL with a single FullControl ACE
-//!   for the current user SID, resolved via `whoami`).
+//! * Windows: owner is verified through `cmd /u dir /q` with a PowerShell/.NET
+//!   SID fallback (accepts the current user SID or, for elevated processes
+//!   whose default owner is the Administrators group, the built-in
+//!   Administrators SID), and the DACL is set and verified through `icacls`
+//!   (protected DACL with a single FullControl ACE for the current user SID,
+//!   resolved via `whoami`).
 
 #![forbid(unsafe_code)]
 
@@ -172,6 +175,10 @@ mod platform {
         system_executable(&["cmd.exe"], "cmd.exe")
     }
 
+    fn powershell_executable() -> PathBuf {
+        system_executable(&["WindowsPowerShell", "v1.0", "powershell.exe"], "powershell.exe")
+    }
+
     fn decode_utf16le(bytes: &[u8]) -> String {
         let bytes = bytes.strip_prefix(&[0xFF, 0xFE]).unwrap_or(bytes);
         let units: Vec<u16> = bytes
@@ -251,7 +258,51 @@ mod platform {
         ))
     }
 
-    fn verify_owner(path: &Path, is_dir: bool, account: &str) -> io::Result<()> {
+    pub(super) fn names_match(actual: &str, account: &str) -> bool {
+        let actual = actual.trim().trim_matches('"').to_lowercase();
+        let account = account.trim().trim_matches('"').to_lowercase();
+        if actual == account {
+            return true;
+        }
+        match (actual.split_once('\\'), account.split_once('\\')) {
+            (Some((_, actual_user)), None) => actual_user == account,
+            (None, Some((_, account_user))) => actual == account_user,
+            (Some(_), Some(_)) | (None, None) => false,
+        }
+    }
+
+    fn owner_sid_via_powershell(path: &Path) -> io::Result<String> {
+        const SCRIPT: &str = "$ErrorActionPreference = 'Stop'\n$acl = Get-Acl -LiteralPath $env:PIXORA_PRIVATE_FS_PATH\n$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])\nWrite-Output $owner.Value\n";
+        let output = Command::new(powershell_executable())
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                SCRIPT,
+            ])
+            .env("PIXORA_PRIVATE_FS_PATH", path)
+            .output()
+            .map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("private filesystem owner SID helper failed to start: {error}"),
+                )
+            })?;
+        if !output.status.success() {
+            return Err(invalid_permissions(path, "owner check failed for"));
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let sid = text.trim().lines().last().unwrap_or("").trim();
+        if !sid.starts_with("S-1-") || sid.len() > 184 {
+            return Err(invalid_permissions(path, "owner of path"));
+        }
+        Ok(sid.to_string())
+    }
+
+    fn verify_owner(path: &Path, is_dir: bool, account: &str, current_sid: &str) -> io::Result<()> {
+        const BUILTIN_ADMIN_SID: &str = "S-1-5-32-544";
         let file_name = path
             .file_name()
             .and_then(OsStr::to_str)
@@ -288,20 +339,30 @@ mod platform {
             }
             let prefix = line[..line.len() - file_name.len()].trim_end();
             if let Some(token) = prefix.split_whitespace().last() {
-                if token.contains('\\') {
-                    owner = Some(token.to_lowercase());
+                if !token.is_empty() {
+                    owner = Some(token.to_string());
                     break;
                 }
             }
         }
-        match owner {
-            Some(actual) if actual == account => Ok(()),
-            _ => Err(invalid_permissions(path, "owner of path")),
+        if let Some(actual) = &owner {
+            if names_match(actual, account) || actual.eq_ignore_ascii_case("builtin\\administrators") {
+                return Ok(());
+            }
         }
+        // Elevated Windows processes (e.g. CI runners) create objects owned by
+        // BUILTIN\Administrators by default. Resolve the owner SID through
+        // .NET (locale-independent) and accept only the current user SID or
+        // the built-in Administrators SID; the protected DACL still grants
+        // access solely to the current user SID.
+        let owner_sid = owner_sid_via_powershell(path)?;
+        if owner_sid == current_sid || owner_sid == BUILTIN_ADMIN_SID {
+            return Ok(());
+        }
+        Err(invalid_permissions(path, "owner of path"))
     }
 
-    fn verify_dacl(path: &Path) -> io::Result<()> {
-        let (_, sid) = current_identity()?;
+    fn verify_dacl(path: &Path, sid: &str) -> io::Result<()> {
         let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -370,9 +431,9 @@ mod platform {
     }
 
     fn verify_identity_and_acl(path: &Path, is_dir: bool) -> io::Result<()> {
-        let (account, _) = current_identity()?;
-        verify_owner(path, is_dir, &account)?;
-        verify_dacl(path)
+        let (account, sid) = current_identity()?;
+        verify_owner(path, is_dir, &account, &sid)?;
+        verify_dacl(path, &sid)
     }
 
     fn check_kind(path: &Path, meta: &fs::Metadata, is_dir: bool) -> io::Result<()> {
@@ -649,6 +710,22 @@ mod tests {
         let file_dump = "D:PAI(A;;FA;;;S-1-5-21-1)";
         assert_eq!(platform::find_dacl_sddl(file_dump), Some(file_dump));
         assert!(platform::find_dacl_sddl("D:\\a\\_temp\\x\r\nE:AI(A;;FA;;;S-1-5-21-1)").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn owner_account_comparison_handles_missing_domain_prefix() {
+        assert!(platform::names_match("RUNNER\\runneradmin", "runneradmin"));
+        assert!(platform::names_match("runneradmin", "RUNNER\\runneradmin"));
+        assert!(platform::names_match(
+            "RUNNER\\runneradmin",
+            "runner\\runneradmin"
+        ));
+        assert!(!platform::names_match(
+            "OTHER\\runneradmin",
+            "RUNNER\\runneradmin"
+        ));
+        assert!(!platform::names_match("runneradmin", "otheruser"));
     }
 
     #[test]
