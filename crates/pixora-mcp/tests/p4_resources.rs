@@ -1049,6 +1049,8 @@ fn prompts_list_and_get_render_templates_and_validate_arguments() {
     assert!(text.contains("begin_transaction"));
     assert!(text.contains("get_document_preview"));
     assert!(text.contains("commit_transaction"));
+    assert!(text.contains("apply_operations"));
+    assert!(text.contains("never write or run Python/Pillow"));
     assert!(!text.contains("{desc}"));
 
     let custom = get_prompt(
@@ -1108,6 +1110,8 @@ fn prompts_list_and_get_render_templates_and_validate_arguments() {
     assert!(text.contains("loop=false"));
     assert!(text.contains("direction=ping_pong"));
     assert!(text.contains("export=gif"));
+    assert!(text.contains("apply_operations"));
+    assert!(text.contains("never write or run Python/Pillow"));
 
     let inspect = get_prompt(
         &mut t.server,

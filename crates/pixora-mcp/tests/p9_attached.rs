@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pixora_app::JsonValue;
 use pixora_mcp::{AttachedClient, ATTACHED_UNAVAILABLE, ATTACH_PROTOCOL};
@@ -757,6 +757,23 @@ fn attached_cli_lazy_connect_auto_reconnects_and_skips_stale_discovery() {
     assert_eq!(s(&discover, "result.protocolVersions.0"), "2026-07-28");
     assert!(s(&discover, "result.instructions").contains("ATTACHED_UNAVAILABLE"));
     assert!(s(&discover, "result.instructions").contains("reconnects automatically"));
+    assert!(s(&discover, "result.instructions").contains("Python/Pillow"));
+    assert!(s(&discover, "result.instructions").contains("apply_operations"));
+
+    // resources/list degrades gracefully while Desktop is unavailable so
+    // OpenCode/OpenChamber session setup does not log MCP resource failures.
+    let resources = mcp_request(&mut writer, &mut reader, 20, "resources/list", obj(vec![]));
+    assert!(
+        resources.get("error").is_none(),
+        "resources/list must not fail while Desktop is absent: {}",
+        resources.to_json_string()
+    );
+    let resource_items = at(&resources, "result.resources")
+        .and_then(JsonValue::as_array)
+        .expect("resource list");
+    assert!(resource_items
+        .iter()
+        .any(|item| item.get("uri").and_then(JsonValue::as_str) == Some("pixora://workspace/documents")));
 
     // Tool call without a running Desktop: structured retryable error and the
     // MCP server process stays alive for later reconnects.
@@ -858,6 +875,33 @@ fn attached_cli_lazy_connect_auto_reconnects_and_skips_stale_discovery() {
         "stale_token_0123456789abcdef0123456789abcdef",
         9_000,
     );
+    // A newer stale discovery file whose port accepts TCP but never answers
+    // must not delay reconnecting to the live Desktop B.
+    let hanging_listener = TcpListener::bind("127.0.0.1:0").expect("bind hanging stale candidate");
+    let hanging_addr = hanging_listener
+        .local_addr()
+        .expect("hanging stale addr")
+        .to_string();
+    let hang_stop = Arc::new(AtomicBool::new(false));
+    let hang_stop_thread = Arc::clone(&hang_stop);
+    let hanging_thread = thread::spawn(move || {
+        if let Ok((_stream, _)) = hanging_listener.accept() {
+            for _ in 0..100 {
+                if hang_stop_thread.load(Ordering::SeqCst) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+        }
+    });
+    write_discovery_with(
+        &instances.join("desktop-hanging.json"),
+        "desktop-hanging",
+        &hanging_addr,
+        "hanging_token_0123456789abcdef0123456789abcdef",
+        10_000,
+    );
+    let started = Instant::now();
     let info = mcp_request(
         &mut writer,
         &mut reader,
@@ -868,6 +912,7 @@ fn attached_cli_lazy_connect_auto_reconnects_and_skips_stale_discovery() {
             ("arguments", obj(vec![("document_id", "doc_attached_1".into())])),
         ]),
     );
+    let elapsed = started.elapsed();
     assert!(
         !b(&info, "result.isError"),
         "auto reconnect failed: {}",
@@ -875,6 +920,12 @@ fn attached_cli_lazy_connect_auto_reconnects_and_skips_stale_discovery() {
     );
     assert_eq!(s(&info, "result.structuredContent.data.title"), "host-b");
     assert_eq!(n(&info, "result.structuredContent.data.revision"), 7);
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "reconnect waited on a hanging stale candidate: {elapsed:?}"
+    );
+    hang_stop.store(true, Ordering::SeqCst);
+    let _ = hanging_thread.join();
 
     // Desktop B disappears: the next call returns retryable ATTACHED_UNAVAILABLE
     // again (and never leaks discovery tokens), while the process stays alive.

@@ -237,7 +237,7 @@ fn versions_array() -> JsonValue {
 }
 
 fn instructions_text() -> &'static str {
-    "Pixora is a pixel-art and animation studio. This server exposes the Pixora Application API. Use explicit handles returned by tools (document_id, transaction_id, task_id, layer_id, frame_id, tag_id, palette_id); document_id=\"active\" is only a convenience for the principal's active document. Standard multi-step edit workflow: begin_transaction(document_id, expected_revision) -> edit tools with transaction_id -> get_document_preview(transaction_id, target, ...) -> inspect the image -> commit_transaction(transaction_id) as one Undo entry; rollback_transaction discards staged changes. Always inspect get_document_preview before claiming visual results. Destructive tools require user confirmation according to the server policy: when a tool returns NEEDS_CONFIRMATION or input_required, ask the user, or retry with confirm=true only when your client policy allows explicit confirmations. File tools work only inside workspace roots configured in Pixora Desktop: paths are relative to a root, root_id selects a non-primary root, save_document binds a path (Save As), and exports can write files or return artifacts. In attached mode (--attach auto) tool calls go to the running Pixora Desktop shared with its UI. If Pixora Desktop is not running, tools return ATTACHED_UNAVAILABLE (retryable=true, details.reason=desktop_unavailable): ask the user to open Pixora Desktop, then retry the same tool call; this MCP server stays running and reconnects automatically. If Desktop restarts, the next call reconnects to the new instance, but open documents and transactions from the previous Desktop process are gone (open saved files again with open_document or get_workspace_state). For ATTACHED_UNAVAILABLE with details.reason=connection_lost, the operation may or may not have been applied: verify with get_document_info or get_document_preview before retrying a mutation. Read-only resources use pixora://document/current/... and pixora://workspace/documents; prompts contain ready-made workflows."
+    "Pixora is a pixel-art and animation studio. This server exposes the Pixora Application API. Author pixel art, sprites and animations directly through the Pixora tools: do not write or run Python/Pillow/SVG/ImageMagick or other local scripts to generate pixels, previews or frames, and do not replay locally generated pixels into Pixora, unless the user explicitly asks for a script or an import/export conversion. Use explicit handles returned by tools (document_id, transaction_id, task_id, layer_id, frame_id, tag_id, palette_id); document_id=\"active\" is only a convenience for the principal's active document. Standard multi-step edit workflow: begin_transaction(document_id, expected_revision) -> edit tools with transaction_id -> get_document_preview(transaction_id, target, ...) -> inspect the image -> commit_transaction(transaction_id) as one Undo entry; rollback_transaction discards staged changes. Always inspect get_document_preview before claiming visual results. Batch multi-shape or multi-frame edits with apply_operations (create_frame, rename_layer, create_animation_tag and draw_* operations can be combined in one plan, max 2000 operations per call) instead of one call per pixel or shape; Pixora allows 120 mutations per minute. Destructive tools require user confirmation according to the server policy: when a tool returns NEEDS_CONFIRMATION or input_required, ask the user, or retry with confirm=true only when your client policy allows explicit confirmations. File tools work only inside workspace roots configured in Pixora Desktop: paths are relative to a root, root_id selects a non-primary root, save_document binds a path (Save As), and exports can write files or return artifacts. In attached mode (--attach auto) tool calls go to the running Pixora Desktop shared with its UI. If Pixora Desktop is not running, tools return ATTACHED_UNAVAILABLE (retryable=true, details.reason=desktop_unavailable): start or ask the user to open Pixora Desktop, then retry the same tool call; do not fall back to local/Python generation. This MCP server stays running and reconnects automatically. If Desktop restarts, the next call reconnects to the new instance, but open documents and transactions from the previous Desktop process are gone (open saved files again with open_document or get_workspace_state). For ATTACHED_UNAVAILABLE with details.reason=connection_lost, the operation may or may not have been applied: verify with get_document_info or get_document_preview before retrying a mutation. Read-only resources use pixora://document/current/... and pixora://workspace/documents; prompts contain ready-made workflows."
 }
 
 fn discover_result() -> JsonValue {
@@ -1672,8 +1672,10 @@ impl McpServer {
             };
             let create_result = create_task_result(&self.config, &task_id, &task_data);
             let mut outputs = Vec::new();
-            if let Some(token) = &meta.progress_token {
-                outputs.push(progress_notification(token, 1, 1, "task accepted"));
+            if !self.is_legacy() {
+                if let Some(token) = &meta.progress_token {
+                    outputs.push(progress_notification(token, 1, 1, "task accepted"));
+                }
             }
             outputs.push(success_response(id.clone(), create_result));
             self.log_tool_call(tool.name, true, None, document_id.as_deref(), meta);
@@ -1714,34 +1716,41 @@ impl McpServer {
             standard_tool_result(&stamped, true)
         };
         let mut outputs = Vec::new();
-        if let Some(token) = &meta.progress_token {
-            let (progress, total, message) = if tool.name == "apply_operations" {
-                let total = args
-                    .get("operations")
-                    .and_then(JsonValue::as_array)
-                    .map_or(1, |items| items.len() as i64);
-                let completed = if is_ok {
-                    stamped
-                        .get("data")
-                        .and_then(|data| data.get("completed"))
-                        .and_then(JsonValue::as_i64)
-                        .unwrap_or(total)
+        // Legacy clients (OpenCode/OpenChamber default `initialize`) pass an
+        // onprogress callback but dispatch notifications asynchronously, so a
+        // progress frame written immediately before the response is reported
+        // as "unknown token" after the response clears the handler. Legacy
+        // results are final and single-shot; skip progress there.
+        if !self.is_legacy() {
+            if let Some(token) = &meta.progress_token {
+                let (progress, total, message) = if tool.name == "apply_operations" {
+                    let total = args
+                        .get("operations")
+                        .and_then(JsonValue::as_array)
+                        .map_or(1, |items| items.len() as i64);
+                    let completed = if is_ok {
+                        stamped
+                            .get("data")
+                            .and_then(|data| data.get("completed"))
+                            .and_then(JsonValue::as_i64)
+                            .unwrap_or(total)
+                    } else {
+                        0
+                    };
+                    (
+                        completed.max(0),
+                        total.max(1),
+                        if is_ok { "completed" } else { "failed" },
+                    )
                 } else {
-                    0
+                    (
+                        if is_ok { 1 } else { 0 },
+                        1,
+                        if is_ok { "completed" } else { "failed" },
+                    )
                 };
-                (
-                    completed.max(0),
-                    total.max(1),
-                    if is_ok { "completed" } else { "failed" },
-                )
-            } else {
-                (
-                    if is_ok { 1 } else { 0 },
-                    1,
-                    if is_ok { "completed" } else { "failed" },
-                )
-            };
-            outputs.push(progress_notification(token, progress, total, message));
+                outputs.push(progress_notification(token, progress, total, message));
+            }
         }
         outputs.push(success_response(id.clone(), result));
         self.log_tool_call(

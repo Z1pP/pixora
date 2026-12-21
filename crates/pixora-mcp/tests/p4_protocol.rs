@@ -956,4 +956,31 @@ fn legacy_initialize_handshake_and_legacy_shapes_are_supported() {
             .map(|items| items.len()),
         Some(6)
     );
+
+    // Legacy responses are single-shot: progress notifications are omitted
+    // because clients such as OpenCode dispatch them asynchronously and report
+    // an unknown progress token after the response clears the handler.
+    let progress_call = send(
+        &mut t.server,
+        obj(vec![
+            ("jsonrpc", "2.0".into()),
+            ("id", 9.into()),
+            ("method", "tools/call".into()),
+            (
+                "params",
+                obj(vec![
+                    ("name", "get_document_info".into()),
+                    ("arguments", obj(vec![("document_id", doc.clone().into())])),
+                    ("_meta", obj(vec![("progressToken", 77.into())])),
+                ]),
+            ),
+        ]),
+    );
+    assert_eq!(
+        progress_call.len(),
+        1,
+        "legacy tools/call must not emit progress notifications"
+    );
+    assert_eq!(progress_call[0].get("id").and_then(JsonValue::as_i64), Some(9));
+    assert!(progress_call[0].get("result").is_some());
 }
