@@ -9,6 +9,9 @@
 //! * panels data for Layers, Timeline, Palette, Properties, AI Activity,
 //!   Status Bar and dialogs;
 //! * local loopback browser shell (`web` module + `pixora-desktop` binary);
+//! * loopback attached AppHost RPC (`attached_rpc` module) with capability
+//!   tokens, bounded worker pool/connection registry, in-flight backpressure,
+//!   queue deadlines, idle/write timeouts and graceful shutdown;
 //! * optional standalone app-mode window (`app_window` module, P10): launches
 //!   an installed Chromium browser in `--app=<loopback-url>` mode.
 //!
