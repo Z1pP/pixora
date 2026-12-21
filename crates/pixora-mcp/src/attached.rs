@@ -479,28 +479,8 @@ impl Connection {
         String::from_utf8(line).map_err(|_| "attached response is not valid UTF-8".to_string())
     }
 
-    fn request_raw(
-        &mut self,
-        action: &str,
-        operation: Option<&str>,
-        params: Option<&JsonValue>,
-        options: Option<&CallOptions>,
-    ) -> Result<JsonValue, RequestFailure> {
-        let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
-        let mut obj = JsonValue::object([
-            ("id", (id as i64).into()),
-            ("token", self.token.clone().into()),
-            ("action", action.to_string().into()),
-        ]);
-        if let Some(operation) = operation {
-            obj.insert("operation", JsonValue::String(operation.to_string()));
-            obj.insert("params", params.cloned().unwrap_or_else(JsonValue::empty_object));
-            if let Some(options) = options {
-                obj.insert("options", options_json(options));
-            }
-        }
-        let mut text = obj.to_json_string();
+    fn send_request(&mut self, request: JsonValue) -> Result<JsonValue, RequestFailure> {
+        let mut text = request.to_json_string();
         text.push('\n');
         self.reader
             .get_mut()
@@ -533,6 +513,42 @@ impl Connection {
             .unwrap_or("Attached AppHost rejected the request")
             .to_string();
         Err(RequestFailure::Host { code, message })
+    }
+
+    fn request_raw(
+        &mut self,
+        action: &str,
+        operation: Option<&str>,
+        params: Option<&JsonValue>,
+        options: Option<&CallOptions>,
+    ) -> Result<JsonValue, RequestFailure> {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        let mut obj = JsonValue::object([
+            ("id", (id as i64).into()),
+            ("token", self.token.clone().into()),
+            ("action", action.to_string().into()),
+        ]);
+        if let Some(operation) = operation {
+            obj.insert("operation", JsonValue::String(operation.to_string()));
+            obj.insert("params", params.cloned().unwrap_or_else(JsonValue::empty_object));
+            if let Some(options) = options {
+                obj.insert("options", options_json(options));
+            }
+        }
+        self.send_request(obj)
+    }
+
+    fn request_audit(&mut self, event: &JsonValue) -> Result<JsonValue, RequestFailure> {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        let obj = JsonValue::object([
+            ("id", (id as i64).into()),
+            ("token", self.token.clone().into()),
+            ("action", "audit".into()),
+            ("event", event.clone()),
+        ]);
+        self.send_request(obj)
     }
 }
 
@@ -783,6 +799,37 @@ impl AttachedClient {
                 }
                 self.last_error = Some(failure.describe());
                 system_time_ms()
+            }
+        }
+    }
+
+    /// Best-effort forwarding of an adapter security audit event to the
+    /// attached AppHost. No-op while disconnected; drops a dead connection.
+    pub(crate) fn record_audit_event(&mut self, event: &JsonValue) -> Result<(), String> {
+        let result = {
+            let Some(connection) = self.connection.as_mut() else {
+                return Ok(());
+            };
+            connection.request_audit(event)
+        };
+        match result {
+            Ok(_) => Ok(()),
+            Err(RequestFailure::Transport(message)) => {
+                if let Some(connection) = self.connection.take() {
+                    self.last_instance_id = Some(connection.instance.instance_id);
+                }
+                self.last_error = Some(message.clone());
+                Err(message)
+            }
+            Err(RequestFailure::Host { code, message }) => {
+                if code == "UNAUTHORIZED" {
+                    if let Some(connection) = self.connection.take() {
+                        self.last_instance_id = Some(connection.instance.instance_id);
+                    }
+                }
+                let detail = format!("{code}: {message}");
+                self.last_error = Some(detail.clone());
+                Err(detail)
             }
         }
     }

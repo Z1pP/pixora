@@ -2733,27 +2733,31 @@ fn events_subscriptions_filters_and_resync() {
         .and_then(JsonValue::as_array)
         .unwrap()
         .is_empty());
-    let ro_audit = assert_ok(&call(&mut t.app, "get_audit_log", obj(vec![]), &read_only())).clone();
-    assert!(ro_audit
-        .get("records")
-        .and_then(JsonValue::as_array)
-        .unwrap()
-        .is_empty());
+    // `audit:read` is never granted to MCP principals: get_audit_log is denied
+    // and the denial itself is audited.
+    let denied_audit = call(&mut t.app, "get_audit_log", obj(vec![]), &read_only());
+    assert_err(&denied_audit, "PERMISSION_DENIED");
     assert_ok(&call(
         &mut t.app,
         "get_document_info",
         obj(vec![("document_id", doc.clone().into())]),
         &read_only(),
     ));
-    let ro_audit = assert_ok(&call(&mut t.app, "get_audit_log", obj(vec![]), &read_only())).clone();
-    assert_eq!(
-        ro_audit
-            .get("records")
-            .and_then(JsonValue::as_array)
-            .unwrap()
-            .len(),
-        2
-    );
-    assert_eq!(s(&ro_audit, "records.0.operation"), "get_audit_log");
-    assert_eq!(s(&ro_audit, "records.1.operation"), "get_document_info");
+    let audit = assert_ok(&call(
+        &mut t.app,
+        "get_audit_log",
+        obj(vec![("limit", 50.into())]),
+        &ui_p,
+    ))
+    .clone();
+    let records = audit.get("records").and_then(JsonValue::as_array).unwrap();
+    assert!(records.iter().any(|record| {
+        record.get("operation").and_then(JsonValue::as_str) == Some("get_document_info")
+            && record.get("principal_kind").and_then(JsonValue::as_str) == Some("mcp")
+    }));
+    assert!(records.iter().any(|record| {
+        record.get("operation").and_then(JsonValue::as_str) == Some("get_audit_log")
+            && record.get("outcome").and_then(JsonValue::as_str) == Some("error")
+            && record.get("error_code").and_then(JsonValue::as_str) == Some("PERMISSION_DENIED")
+    }));
 }

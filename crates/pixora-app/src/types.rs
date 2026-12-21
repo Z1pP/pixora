@@ -30,7 +30,7 @@ impl PrincipalKind {
     }
 }
 
-/// Scope name constants (P3 baseline permission model).
+/// Scope name constants (unified permission registry vocabulary).
 pub mod scope {
     /// Read documents, queries and previews.
     pub const DOCUMENTS_READ: &str = "documents:read";
@@ -42,6 +42,18 @@ pub mod scope {
     pub const EXPORT: &str = "export";
     /// Privileged write-lease takeover (`revoke_write_lease`).
     pub const LEASE_REVOKE: &str = "lease:revoke";
+    /// Read the security/API audit trail (`get_audit_log`); never granted to MCP profiles.
+    pub const AUDIT_READ: &str = "audit:read";
+
+    /// Every scope known to the unified permission registry.
+    pub const ALL: &[&str] = &[
+        DOCUMENTS_READ,
+        DOCUMENTS_CREATE,
+        DOCUMENTS_WRITE,
+        EXPORT,
+        LEASE_REVOKE,
+        AUDIT_READ,
+    ];
 }
 
 /// Authenticated caller identity plus granted scopes.
@@ -129,16 +141,7 @@ impl Principal {
 
 /// Complete scope set.
 pub fn all_scopes() -> BTreeSet<String> {
-    [
-        scope::DOCUMENTS_READ,
-        scope::DOCUMENTS_CREATE,
-        scope::DOCUMENTS_WRITE,
-        scope::EXPORT,
-        scope::LEASE_REVOKE,
-    ]
-    .into_iter()
-    .map(str::to_string)
-    .collect()
+    scope::ALL.iter().map(|name| (*name).to_string()).collect()
 }
 
 /// Adapter-supplied origin metadata (never taken from client params).
@@ -381,7 +384,7 @@ pub struct TaskRecord {
     pub cancellable: bool,
 }
 
-/// Audit record for one API call.
+/// Audit record for one API call or adapter security event.
 #[derive(Clone, Debug)]
 pub struct AuditRecord {
     /// Monotonic audit sequence number.
@@ -390,20 +393,38 @@ pub struct AuditRecord {
     pub timestamp_ms: u64,
     /// Principal id.
     pub principal_id: String,
-    /// Operation name.
+    /// Principal kind (`ui`, `mcp`, `system`).
+    pub principal_kind: PrincipalKind,
+    /// Optional principal display name/profile label.
+    pub principal_display_name: Option<String>,
+    /// Audit category (`api_call`, `authorization`, `confirmation`, `policy`).
+    pub category: String,
+    /// Operation or tool name.
     pub operation: String,
-    /// Request correlation id.
+    /// Request correlation id (MCP adapter or Application API request id).
     pub request_id: String,
+    /// Adapter-supplied origin metadata (never taken from params).
+    pub origin: OriginMeta,
+    /// SHA-256 digest of canonical arguments (never raw arguments/secrets).
+    pub args_digest: Option<String>,
+    /// `ok`, `error`, or `denied`.
+    pub outcome: String,
+    /// Error code wire name on failure.
+    pub error_code: Option<String>,
+    /// Optional security decision (`accept`, `decline`, `replayed_state`, ...).
+    pub decision: Option<String>,
+    /// Monotonic execution duration in milliseconds.
+    pub duration_ms: u64,
     /// Related document id, if resolved.
     pub document_id: Option<DocumentId>,
     /// Related transaction id, if any.
     pub transaction_id: Option<TransactionId>,
     /// Related task id, if any.
     pub task_id: Option<TaskId>,
-    /// `ok` or `error`.
-    pub outcome: &'static str,
-    /// Error code wire name on failure.
-    pub error_code: Option<&'static str>,
+    /// Resulting document revision, if returned.
+    pub revision: Option<u64>,
+    /// Number of warnings returned by the operation, if any.
+    pub warnings_count: Option<u64>,
 }
 
 impl AuditRecord {
@@ -413,10 +434,32 @@ impl AuditRecord {
             ("seq", self.seq.into()),
             ("timestamp_ms", self.timestamp_ms.into()),
             ("principal_id", self.principal_id.clone().into()),
+            ("principal_kind", self.principal_kind.as_str().into()),
+            ("category", self.category.clone().into()),
             ("operation", self.operation.clone().into()),
             ("request_id", self.request_id.clone().into()),
-            ("outcome", self.outcome.into()),
+            ("outcome", self.outcome.clone().into()),
+            ("duration_ms", self.duration_ms.into()),
         ]);
+        if let Some(name) = &self.principal_display_name {
+            obj.insert("principal_display_name", name.clone());
+        }
+        if let Some(digest) = &self.args_digest {
+            obj.insert("args_digest", digest.clone());
+        }
+        let mut origin = JsonValue::empty_object();
+        if let Some(agent) = &self.origin.agent {
+            origin.insert("agent", agent.clone());
+        }
+        if let Some(task_id) = &self.origin.task_id {
+            origin.insert("task_id", task_id.clone());
+        }
+        if let Some(correlation_id) = &self.origin.correlation_id {
+            origin.insert("correlation_id", correlation_id.clone());
+        }
+        if origin.as_object().is_some_and(|map| !map.is_empty()) {
+            obj.insert("origin", origin);
+        }
         if let Some(document_id) = &self.document_id {
             obj.insert("document_id", document_id.as_str().to_string());
         }
@@ -426,9 +469,47 @@ impl AuditRecord {
         if let Some(task_id) = &self.task_id {
             obj.insert("task_id", task_id.as_str().to_string());
         }
-        if let Some(code) = self.error_code {
-            obj.insert("error_code", code.to_string());
+        if let Some(code) = &self.error_code {
+            obj.insert("error_code", code.clone());
+        }
+        if let Some(decision) = &self.decision {
+            obj.insert("decision", decision.clone());
+        }
+        if let Some(revision) = self.revision {
+            obj.insert("revision", revision);
+        }
+        if let Some(warnings_count) = self.warnings_count {
+            obj.insert("warnings_count", warnings_count);
         }
         obj
     }
+}
+
+/// Security/adapter event recorded through the Application API audit trail.
+#[derive(Clone, Debug, Default)]
+pub struct AuditEvent {
+    /// Audit category (`authorization`, `confirmation`, `policy`).
+    pub category: String,
+    /// Operation or tool name.
+    pub operation: String,
+    /// Request correlation id.
+    pub request_id: String,
+    /// Adapter-supplied origin metadata.
+    pub origin: OriginMeta,
+    /// SHA-256 digest of canonical arguments, if available.
+    pub args_digest: Option<String>,
+    /// `ok`, `error`, or `denied`.
+    pub outcome: String,
+    /// Error code wire name, if any.
+    pub error_code: Option<String>,
+    /// Security decision (`accept`, `decline`, `replayed_state`, ...), if any.
+    pub decision: Option<String>,
+    /// Duration in milliseconds.
+    pub duration_ms: u64,
+    /// Related document id, if any.
+    pub document_id: Option<String>,
+    /// Related transaction id, if any.
+    pub transaction_id: Option<String>,
+    /// Related task id, if any.
+    pub task_id: Option<String>,
 }

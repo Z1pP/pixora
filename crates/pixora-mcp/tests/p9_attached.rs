@@ -887,6 +887,58 @@ fn attached_cli_selects_profile_capability_token_and_rejects_insecure_discovery(
     assert_eq!(scopes.len(), 1);
     assert_eq!(scopes[0].as_str(), Some("documents:read"));
 
+    // Adapter-level scope denials are forwarded to the attached AppHost audit
+    // trail via the `audit` RPC action (never by calling the denied operation).
+    let denied = mcp_request(
+        &mut writer,
+        &mut reader,
+        2,
+        "tools/call",
+        obj(vec![
+            ("name", "draw_pixel".into()),
+            (
+                "arguments",
+                obj(vec![
+                    ("document_id", "doc_viewer".into()),
+                    ("x", 0.into()),
+                    ("y", 0.into()),
+                    ("color", obj(vec![("hex", "#123456FF".into())])),
+                ]),
+            ),
+        ]),
+    );
+    assert_eq!(
+        s(&denied, "result.structuredContent.error.code"),
+        "READ_ONLY_PRINCIPAL",
+        "{}",
+        denied.to_json_string()
+    );
+    let requests = captured.lock().expect("captured").clone();
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.get("operation").and_then(JsonValue::as_str) == Some("draw_pixel")),
+        "adapter scope denial must not dispatch the denied operation"
+    );
+    let audit = requests
+        .iter()
+        .find(|request| request.get("action").and_then(JsonValue::as_str) == Some("audit"))
+        .unwrap_or_else(|| {
+            panic!(
+                "missing audit request: {}",
+                JsonValue::Array(requests.clone()).to_json_string()
+            )
+        });
+    assert_eq!(s(audit, "token"), viewer_token);
+    assert_eq!(s(audit, "event.category"), "authorization");
+    assert_eq!(s(audit, "event.operation"), "draw_pixel");
+    assert_eq!(s(audit, "event.outcome"), "denied");
+    assert_eq!(s(audit, "event.error_code"), "READ_ONLY_PRINCIPAL");
+    assert_eq!(s(audit, "event.decision"), "scope_denied");
+    assert_eq!(s(audit, "event.args_digest").len(), 64);
+    assert_eq!(s(audit, "event.origin.agent"), "p9-attached-client/1.0");
+    assert!(!audit.to_json_string().contains("#123456FF"));
+
     let _ = child.kill();
     let _ = child.wait();
     let _ = server.join();

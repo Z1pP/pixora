@@ -2,8 +2,12 @@
 //! Tasks bridge, subscriptions and the modern `2026-07-28` protocol.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
-use pixora_app::{scope, CallOptions, JsonValue, OriginMeta, PixoraApp, Principal};
+use pixora_app::{
+    is_statically_destructive, requires_confirmation, scope, AuditEvent, CallOptions, JsonValue, OriginMeta,
+    PixoraApp, Principal,
+};
 use pixora_observability::{LogLevel, Logger, StderrLogSink};
 
 use crate::attached::AttachedClient;
@@ -72,49 +76,14 @@ impl RateCategory {
 }
 
 /// Tools that always require confirmation under the configured policy.
-fn statically_destructive(name: &str) -> bool {
-    matches!(
-        name,
-        "delete_layer" | "delete_frame" | "delete_selection_content" | "erase_area" | "remove_palette_color"
-    )
-}
-
 fn bool_arg(args: &JsonValue, key: &str) -> bool {
     args.get(key).and_then(JsonValue::as_bool).unwrap_or(false)
-}
-
-/// Conditionally destructive tools require confirmation only for destructive arguments.
-fn needs_confirmation(tool: &ToolDef, args: &JsonValue) -> bool {
-    if statically_destructive(tool.name) {
-        return true;
-    }
-    match tool.name {
-        "close_document" => bool_arg(args, "discard"),
-        "save_document"
-        | "export_png"
-        | "export_gif"
-        | "export_spritesheet"
-        | "export_json_metadata"
-        | "export_ase" => bool_arg(args, "overwrite"),
-        "open_document" => {
-            let options = args.get("options");
-            options
-                .and_then(|value| value.get("allow_partial"))
-                .and_then(JsonValue::as_bool)
-                .unwrap_or(false)
-                || options
-                    .and_then(|value| value.get("recover_partial"))
-                    .and_then(JsonValue::as_bool)
-                    .unwrap_or(false)
-        }
-        _ => false,
-    }
 }
 
 /// Prepares arguments for the Application API: strips adapter-only fields and
 /// sets `confirm=true` for API-enforced destructive operations when confirmed.
 fn prepare_api_args(tool_name: &str, mut args: JsonValue, confirmed: bool) -> JsonValue {
-    if statically_destructive(tool_name) {
+    if is_statically_destructive(tool_name) {
         if confirmed {
             if let Some(obj) = args.as_object_mut() {
                 obj.insert("confirm".to_string(), JsonValue::Bool(true));
@@ -732,6 +701,130 @@ impl McpServer {
         );
     }
 
+    /// Records an adapter-level security event (scope denial, confirmation
+    /// decision, policy/rate-limit) in the AppHost audit trail. Local calls go
+    /// directly to `PixoraApp`; attached calls forward over the loopback RPC.
+    #[allow(clippy::too_many_arguments)]
+    fn record_adapter_audit(
+        &mut self,
+        category: &str,
+        operation: &str,
+        request_id: &str,
+        outcome: &str,
+        error_code: Option<&str>,
+        decision: Option<&str>,
+        args: Option<&JsonValue>,
+        duration_ms: u64,
+        meta: &MetaInfo,
+    ) {
+        fn bounded(value: &str, max_chars: usize) -> String {
+            value
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(max_chars)
+                .collect()
+        }
+        fn optional_bounded(value: Option<&String>, max_chars: usize) -> Option<String> {
+            value
+                .map(|text| bounded(text, max_chars))
+                .filter(|text| !text.is_empty())
+        }
+        let operation = bounded(operation, 128);
+        let args_digest = args.map(crate::confirm::args_digest);
+        let document_id = args
+            .and_then(|value| value.get("document_id"))
+            .and_then(JsonValue::as_str)
+            .filter(|value| *value != "active")
+            .map(|value| bounded(value, 128))
+            .filter(|value| !value.is_empty());
+        let transaction_id = args
+            .and_then(|value| value.get("transaction_id"))
+            .and_then(JsonValue::as_str)
+            .map(|value| bounded(value, 128))
+            .filter(|value| !value.is_empty());
+        let task_id = args
+            .and_then(|value| value.get("task_id"))
+            .and_then(JsonValue::as_str)
+            .map(|value| bounded(value, 128))
+            .filter(|value| !value.is_empty());
+        let event = AuditEvent {
+            category: bounded(category, 64),
+            operation: operation.clone(),
+            request_id: bounded(request_id, 128),
+            origin: OriginMeta {
+                agent: optional_bounded(meta.agent.as_ref(), 256),
+                task_id: None,
+                correlation_id: optional_bounded(meta.correlation_id.as_ref(), 256),
+            },
+            args_digest,
+            outcome: outcome.to_string(),
+            error_code: error_code.map(str::to_string),
+            decision: decision.map(str::to_string),
+            duration_ms,
+            document_id,
+            transaction_id,
+            task_id,
+        };
+        let principal = self.principal.clone();
+        let result = match &mut self.app {
+            ApiBackend::Local(app) => {
+                app.record_audit_event(&principal, &event);
+                Ok(())
+            }
+            ApiBackend::Attached(client) => {
+                let mut json = JsonValue::object([
+                    ("category", event.category.clone().into()),
+                    ("operation", event.operation.clone().into()),
+                    ("request_id", event.request_id.clone().into()),
+                    ("outcome", event.outcome.clone().into()),
+                    ("duration_ms", event.duration_ms.into()),
+                ]);
+                let mut origin = JsonValue::empty_object();
+                if let Some(agent) = &event.origin.agent {
+                    origin.insert("agent", agent.clone());
+                }
+                if let Some(task_id) = &event.origin.task_id {
+                    origin.insert("task_id", task_id.clone());
+                }
+                if let Some(correlation_id) = &event.origin.correlation_id {
+                    origin.insert("correlation_id", correlation_id.clone());
+                }
+                if origin.as_object().is_some_and(|map| !map.is_empty()) {
+                    json.insert("origin", origin);
+                }
+                if let Some(value) = &event.args_digest {
+                    json.insert("args_digest", value.clone());
+                }
+                if let Some(value) = &event.error_code {
+                    json.insert("error_code", value.clone());
+                }
+                if let Some(value) = &event.decision {
+                    json.insert("decision", value.clone());
+                }
+                if let Some(value) = &event.document_id {
+                    json.insert("document_id", value.clone());
+                }
+                if let Some(value) = &event.transaction_id {
+                    json.insert("transaction_id", value.clone());
+                }
+                if let Some(value) = &event.task_id {
+                    json.insert("task_id", value.clone());
+                }
+                client.record_audit_event(&json)
+            }
+        };
+        if let Err(error) = result {
+            self.log(
+                LogLevel::Warn,
+                "audit_forward_failed",
+                vec![
+                    ("operation", event.operation.clone().into()),
+                    ("error", error.into()),
+                ],
+            );
+        }
+    }
+
     /// Handles one raw newline-delimited JSON-RPC message and returns output lines.
     pub fn handle_line(&mut self, line: &str) -> Vec<String> {
         let messages = match JsonValue::parse(line) {
@@ -1116,7 +1209,7 @@ impl McpServer {
         let allowed: Vec<&ToolDef> = self
             .tools
             .iter()
-            .filter(|tool| self.principal.has_scope(tool.required_scope))
+            .filter(|tool| tool.allowed_for(&self.principal))
             .collect();
         let cursor = match params.get("cursor") {
             None | Some(JsonValue::Null) => None,
@@ -1310,6 +1403,7 @@ impl McpServer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn handle_confirmation(
         &mut self,
         tool: &ToolDef,
@@ -1317,6 +1411,7 @@ impl McpServer {
         params: &JsonValue,
         meta: &MetaInfo,
         request_id: &str,
+        started: Instant,
     ) -> ConfirmationOutcome {
         fn denied(
             tool: &str,
@@ -1338,51 +1433,71 @@ impl McpServer {
             );
             ConfirmationOutcome::Respond(standard_tool_result(&envelope, true))
         }
+        macro_rules! audit {
+            ($outcome:expr, $code:expr, $decision:expr) => {
+                self.record_adapter_audit(
+                    "confirmation",
+                    tool.name,
+                    request_id,
+                    $outcome,
+                    $code,
+                    Some($decision),
+                    Some(args),
+                    started.elapsed().as_millis() as u64,
+                    meta,
+                );
+            };
+        }
+        macro_rules! deny {
+            ($message:expr, $code:expr, $reason:expr, $decision:expr) => {{
+                audit!("denied", Some($code), $decision);
+                denied(tool.name, request_id, $message, $code, $reason)
+            }};
+        }
         let now = self.now_ms();
         let mode = self.config.policy.mcp.confirmation_policy;
         match mode {
             pixora_app::ConfirmationPolicy::Disabled => {
+                audit!("ok", None, "policy_disabled");
                 ConfirmationOutcome::Proceed(prepare_api_args(tool.name, args.clone(), true))
             }
-            pixora_app::ConfirmationPolicy::Deny => denied(
-                tool.name,
-                request_id,
+            pixora_app::ConfirmationPolicy::Deny => deny!(
                 format!(
                     "Destructive operation {} is forbidden by the confirmation policy",
                     tool.name
                 ),
                 "PERMISSION_DENIED",
                 "confirmation_policy_deny",
+                "policy_deny"
             ),
             pixora_app::ConfirmationPolicy::ExplicitArg => {
                 let explicit =
                     bool_arg(args, "confirm") || (tool.name == "close_document" && bool_arg(args, "discard"));
                 if explicit {
+                    audit!("ok", None, "accept");
                     ConfirmationOutcome::Proceed(prepare_api_args(tool.name, args.clone(), true))
                 } else {
-                    denied(
-                        tool.name,
-                        request_id,
+                    deny!(
                         format!(
                             "Operation {} requires explicit confirmation (confirm=true) under the explicit_arg policy",
                             tool.name
                         ),
                         "NEEDS_CONFIRMATION",
                         "confirmation_required",
+                        "needs_confirmation"
                     )
                 }
             }
             pixora_app::ConfirmationPolicy::Elicitation => {
                 if !meta.supports_elicitation {
-                    return denied(
-                        tool.name,
-                        request_id,
+                    return deny!(
                         format!(
                             "Client does not support elicitation; destructive operation {} requires user confirmation",
                             tool.name
                         ),
                         "NEEDS_CONFIRMATION",
                         "elicitation_unsupported",
+                        "needs_confirmation"
                     );
                 }
                 let state_value = params
@@ -1392,33 +1507,31 @@ impl McpServer {
                 let responses_present = params.get("inputResponses").is_some_and(|value| !value.is_null());
                 if state_value.is_some() || responses_present {
                     let Some(token) = state_value else {
-                        return denied(
-                            tool.name,
-                            request_id,
+                        return deny!(
                             format!("Missing requestState for confirmation of {}", tool.name),
                             "CONFIRMATION_STATE_INVALID",
                             "missing_request_state",
+                            "invalid_state"
                         );
                     };
                     if !responses_present {
-                        return denied(
-                            tool.name,
-                            request_id,
+                        return deny!(
                             format!("Missing inputResponses for confirmation of {}", tool.name),
                             "CONFIRMATION_STATE_INVALID",
                             "missing_input_responses",
+                            "invalid_state"
                         );
                     }
                     match verify_request_state(&self.secret, token, &self.principal.id, tool.name, args, now)
                     {
-                        StateCheck::Invalid(reason) => denied(
-                            tool.name,
-                            request_id,
+                        StateCheck::Invalid(reason) => deny!(
                             format!("Invalid confirmation state for {}: {reason}", tool.name),
                             "CONFIRMATION_STATE_INVALID",
                             &reason,
+                            "invalid_state"
                         ),
                         StateCheck::Expired => {
+                            audit!("ok", None, "expired");
                             let (message, title) = Self::confirmation_message(tool, args);
                             self.nonce_counter = self.nonce_counter.saturating_add(1);
                             let fresh = issue_request_state(
@@ -1442,12 +1555,16 @@ impl McpServer {
                                     args,
                                     now,
                                 ) {
-                                    StateCheck::Valid => ConfirmationOutcome::Proceed(prepare_api_args(
-                                        tool.name,
-                                        args.clone(),
-                                        true,
-                                    )),
+                                    StateCheck::Valid => {
+                                        audit!("ok", None, "accept");
+                                        ConfirmationOutcome::Proceed(prepare_api_args(
+                                            tool.name,
+                                            args.clone(),
+                                            true,
+                                        ))
+                                    }
                                     StateCheck::Expired => {
+                                        audit!("ok", None, "expired");
                                         let (message, title) = Self::confirmation_message(tool, args);
                                         self.nonce_counter = self.nonce_counter.saturating_add(1);
                                         let fresh = issue_request_state(
@@ -1463,28 +1580,35 @@ impl McpServer {
                                             &message, &title, &fresh,
                                         ))
                                     }
-                                    StateCheck::Invalid(reason) => denied(
-                                        tool.name,
-                                        request_id,
-                                        format!("Invalid confirmation state for {}: {reason}", tool.name),
-                                        "CONFIRMATION_STATE_INVALID",
-                                        &reason,
-                                    ),
+                                    StateCheck::Invalid(reason) => {
+                                        let decision = if reason == "replayed_state" {
+                                            "replayed_state"
+                                        } else {
+                                            "invalid_state"
+                                        };
+                                        deny!(
+                                            format!("Invalid confirmation state for {}: {reason}", tool.name),
+                                            "CONFIRMATION_STATE_INVALID",
+                                            &reason,
+                                            decision
+                                        )
+                                    }
                                 }
                             }
-                            InputResponse::Declined(action) => denied(
-                                tool.name,
-                                request_id,
-                                format!("User declined confirmation for {} ({action})", tool.name),
-                                "CONFIRMATION_DECLINED",
-                                &action,
-                            ),
-                            InputResponse::Invalid(reason) => denied(
-                                tool.name,
-                                request_id,
+                            InputResponse::Declined(action) => {
+                                let decision = if action == "cancel" { "cancel" } else { "decline" };
+                                deny!(
+                                    format!("User declined confirmation for {} ({action})", tool.name),
+                                    "CONFIRMATION_DECLINED",
+                                    &action,
+                                    decision
+                                )
+                            }
+                            InputResponse::Invalid(reason) => deny!(
                                 format!("Invalid confirmation response for {}: {reason}", tool.name),
                                 "CONFIRMATION_STATE_INVALID",
                                 &reason,
+                                "invalid_response"
                             ),
                         },
                     }
@@ -1500,6 +1624,7 @@ impl McpServer {
                         self.nonce_counter,
                     );
                     let (message, title) = Self::confirmation_message(tool, args);
+                    audit!("ok", None, "needs_confirmation");
                     ConfirmationOutcome::Respond(input_required_result(&message, &title, &token))
                 }
             }
@@ -1527,7 +1652,20 @@ impl McpServer {
                 )];
             }
         };
+        let started = Instant::now();
+        let local_request_id = self.next_local_request_id();
         let Some(tool) = find_tool(&self.tools, name).cloned() else {
+            self.record_adapter_audit(
+                "authorization",
+                name,
+                &local_request_id,
+                "denied",
+                Some("INVALID_ARGUMENT"),
+                Some("unknown_tool"),
+                Some(&args),
+                started.elapsed().as_millis() as u64,
+                meta,
+            );
             return vec![error_response(
                 id.clone(),
                 INVALID_PARAMS,
@@ -1538,17 +1676,55 @@ impl McpServer {
                 ])),
             )];
         };
-        let local_request_id = self.next_local_request_id();
-        if !self.principal.has_scope(tool.required_scope) {
+        let Some(required_scopes) = tool.required_scopes() else {
+            let code = "PERMISSION_DENIED";
+            self.record_adapter_audit(
+                "authorization",
+                tool.name,
+                &local_request_id,
+                "denied",
+                Some(code),
+                Some("unregistered_tool"),
+                Some(&args),
+                started.elapsed().as_millis() as u64,
+                meta,
+            );
+            self.log_tool_call(tool.name, false, Some(code), None, meta);
+            let result = self.tool_error_result(
+                tool.name,
+                &local_request_id,
+                code,
+                "Tool is not registered in the permission registry".into(),
+                Some(JsonValue::object([
+                    ("reason", "unregistered_tool".into()),
+                    ("principal_id", self.principal.id.clone().into()),
+                ])),
+                false,
+            );
+            return vec![success_response(id.clone(), result)];
+        };
+        if let Some(missing_scope) = required_scopes
+            .iter()
+            .find(|required| !self.principal.has_scope(required))
+        {
             let code = if self.principal.has_scope(scope::DOCUMENTS_READ)
-                && matches!(
-                    tool.required_scope,
-                    scope::DOCUMENTS_WRITE | scope::DOCUMENTS_CREATE
-                ) {
+                && matches!(*missing_scope, scope::DOCUMENTS_WRITE | scope::DOCUMENTS_CREATE)
+            {
                 "READ_ONLY_PRINCIPAL"
             } else {
                 "PERMISSION_DENIED"
             };
+            self.record_adapter_audit(
+                "authorization",
+                tool.name,
+                &local_request_id,
+                "denied",
+                Some(code),
+                Some("scope_denied"),
+                Some(&args),
+                started.elapsed().as_millis() as u64,
+                meta,
+            );
             self.log_tool_call(tool.name, false, Some(code), None, meta);
             let result = self.tool_error_result(
                 tool.name,
@@ -1556,10 +1732,10 @@ impl McpServer {
                 code,
                 format!(
                     "Principal {} lacks required scope {}",
-                    self.principal.id, tool.required_scope
+                    self.principal.id, missing_scope
                 ),
                 Some(JsonValue::object([
-                    ("required_scope", tool.required_scope.into()),
+                    ("required_scope", (*missing_scope).into()),
                     ("principal_id", self.principal.id.clone().into()),
                 ])),
                 false,
@@ -1570,6 +1746,17 @@ impl McpServer {
             let message = format!(
                 "Invalid arguments for {}: {} {}",
                 tool.name, violation.path, violation.message
+            );
+            self.record_adapter_audit(
+                "policy",
+                tool.name,
+                &local_request_id,
+                "denied",
+                Some("INVALID_ARGUMENT"),
+                Some("invalid_arguments"),
+                Some(&args),
+                started.elapsed().as_millis() as u64,
+                meta,
             );
             self.log_tool_call(tool.name, false, Some("INVALID_ARGUMENT"), None, meta);
             let result = self.tool_error_result(
@@ -1586,6 +1773,17 @@ impl McpServer {
             return vec![success_response(id.clone(), result)];
         }
         if let Err((field, reason)) = validate_adapter_arguments(tool.name, &args) {
+            self.record_adapter_audit(
+                "policy",
+                tool.name,
+                &local_request_id,
+                "denied",
+                Some("INVALID_ARGUMENT"),
+                Some("invalid_arguments"),
+                Some(&args),
+                started.elapsed().as_millis() as u64,
+                meta,
+            );
             self.log_tool_call(tool.name, false, Some("INVALID_ARGUMENT"), None, meta);
             let result = self.tool_error_result(
                 tool.name,
@@ -1600,7 +1798,7 @@ impl McpServer {
             );
             return vec![success_response(id.clone(), result)];
         }
-        let requires_confirmation = needs_confirmation(&tool, &args);
+        let requires_confirmation = requires_confirmation(tool.name, &args);
         if !requires_confirmation
             && (params.get("inputResponses").is_some_and(|value| !value.is_null())
                 || params.get("requestState").is_some_and(|value| !value.is_null()))
@@ -1610,6 +1808,17 @@ impl McpServer {
             } else {
                 "requestState"
             };
+            self.record_adapter_audit(
+                "policy",
+                tool.name,
+                &local_request_id,
+                "denied",
+                Some("INVALID_ARGUMENT"),
+                Some("unexpected_confirmation_state"),
+                Some(&args),
+                started.elapsed().as_millis() as u64,
+                meta,
+            );
             let result = self.tool_error_result(
                 tool.name,
                 &local_request_id,
@@ -1628,8 +1837,30 @@ impl McpServer {
                 let explicit = bool_arg(&args, "confirm")
                     || (tool.name == "close_document" && bool_arg(&args, "discard"));
                 if explicit {
+                    self.record_adapter_audit(
+                        "confirmation",
+                        tool.name,
+                        &local_request_id,
+                        "ok",
+                        None,
+                        Some("accept"),
+                        Some(&args),
+                        started.elapsed().as_millis() as u64,
+                        meta,
+                    );
                     prepare_api_args(tool.name, args.clone(), true)
                 } else {
+                    self.record_adapter_audit(
+                        "confirmation",
+                        tool.name,
+                        &local_request_id,
+                        "denied",
+                        Some("NEEDS_CONFIRMATION"),
+                        Some("needs_confirmation"),
+                        Some(&args),
+                        started.elapsed().as_millis() as u64,
+                        meta,
+                    );
                     self.log_tool_call(tool.name, false, Some("NEEDS_CONFIRMATION"), None, meta);
                     let result = self.tool_error_result(
                         tool.name,
@@ -1648,7 +1879,7 @@ impl McpServer {
                     return vec![success_response(id.clone(), result)];
                 }
             } else {
-                match self.handle_confirmation(&tool, &args, params, meta, &local_request_id) {
+                match self.handle_confirmation(&tool, &args, params, meta, &local_request_id, started) {
                     ConfirmationOutcome::Proceed(api_args) => api_args,
                     ConfirmationOutcome::Respond(result) => {
                         self.log_tool_call(tool.name, false, Some("CONFIRMATION"), None, meta);
@@ -1674,6 +1905,17 @@ impl McpServer {
             if let Err((retry_after_ms, limit)) = self.check_category_rate(category) {
                 let result =
                     self.rate_limited_error(&tool, &local_request_id, category, retry_after_ms, limit);
+                self.record_adapter_audit(
+                    "policy",
+                    tool.name,
+                    &local_request_id,
+                    "denied",
+                    Some("RATE_LIMITED"),
+                    Some("rate_limited"),
+                    Some(&args),
+                    started.elapsed().as_millis() as u64,
+                    meta,
+                );
                 self.log(
                     LogLevel::Warn,
                     "rate_limited",

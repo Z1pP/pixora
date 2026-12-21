@@ -18,6 +18,10 @@
 //!   `poll_events`, `resync_required`) and in-memory `TaskJournal` records.
 //! * **Interactive tools** — API-level tool sessions driving the same
 //!   primitives as programmatic calls (parity by construction).
+//! * **Permissions & audit** — a declarative operation registry
+//!   ([`operations`]) enforced fail-closed in [`PixoraApp::execute`], plus a
+//!   bounded structured audit trail ([`AuditRecord`]/[`AuditEvent`]) with
+//!   SHA-256 argument digests and `audit:read` access control.
 //!
 //! The crate depends only on `pixora-core` (zero external dependencies).
 
@@ -28,6 +32,7 @@ pub mod base64;
 mod events;
 mod files;
 mod mutations;
+pub mod operations;
 mod ops_document;
 mod ops_events;
 mod ops_export;
@@ -43,9 +48,13 @@ mod recovery;
 mod support;
 mod types;
 
-pub use app::PixoraApp;
+pub use app::{PixoraApp, AUDIT_LOG_CAPACITY};
 pub use base64::{base64_decode, base64_encode};
 pub use events::{EventBatch, EventBus, EventCategory, EventRecord, SubscriptionFilter};
+pub use operations::{
+    all_operations, is_statically_destructive, operation_spec, requires_confirmation, ConfirmationKind,
+    OperationSpec, OPERATIONS,
+};
 pub use pixora_core::policy::{ConfirmationPolicy, Policy};
 pub use pixora_core::util::{
     ArtifactId, ContextId, CoreError, CoreResult, DocumentId, ErrorCode, FrameId, JsonValue, LayerId,
@@ -53,7 +62,7 @@ pub use pixora_core::util::{
 };
 pub use support::{base64_decode as decode_base64, base64_encode as encode_base64, encode_png_rgba};
 pub use types::{
-    all_scopes, scope, Artifact, AuditRecord, CallOptions, EditingContext, OriginMeta, Principal,
+    all_scopes, scope, Artifact, AuditEvent, AuditRecord, CallOptions, EditingContext, OriginMeta, Principal,
     PrincipalKind, TaskRecord, TaskStatus, TxState,
 };
 
