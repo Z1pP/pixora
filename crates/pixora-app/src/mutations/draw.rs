@@ -49,7 +49,7 @@ pub(crate) struct PixelTarget {
     pub background: bool,
 }
 
-fn load_target(
+pub(crate) fn load_target(
     doc: &Document,
     layer_id: &LayerId,
     frame_id: &FrameId,
@@ -1066,6 +1066,276 @@ pub(crate) fn op_draw_pixel(
     Ok(paint_data(&target, &outcome, Some(&spec), warnings))
 }
 
+pub(crate) fn parse_batch_color(value: &JsonValue, field: &str) -> CoreResult<ColorValue> {
+    if let Some(hex) = value.as_str() {
+        let wrapped = JsonValue::object([("hex", hex.to_string().into())]);
+        parse_color(&wrapped, field)
+    } else {
+        parse_color(value, field)
+    }
+}
+
+enum BatchActionKind {
+    Pixel { x: i32, y: i32 },
+    Run { y: i32, x0: i32, x1: i32 },
+}
+
+struct BatchAction {
+    kind: BatchActionKind,
+    color_index: usize,
+}
+
+const MAX_BATCH_ITEMS: usize = 65536;
+
+/// Batch pixel/runs paint operation: applies many colored pixels or horizontal
+/// spans in a single cel edit (one undo/staging change per target cel).
+///
+/// Accepted input (at least one non-empty array):
+/// * `pixels: [{x, y, color}]` — individual pixels inside the canvas;
+/// * `runs: [{y, x0, x1, color}]` — half-open horizontal spans `[x0, x1)`.
+///
+/// `color` is a ColorValue object or a `#RRGGBB`/`#RRGGBBAA` string. The whole
+/// batch is clipped to the canvas (runs) and optional selection; one
+/// `finish_edit` produces one `PixelContentDelta`, which keeps staging budgets
+/// and history small compared to thousands of separate draw calls.
+pub(crate) fn op_draw_pixels(
+    env: &OpEnv,
+    m: &mut DocumentMutator,
+    params: &JsonValue,
+) -> CoreResult<JsonValue> {
+    let reject = ["corner_radius", "rotation", "gradient", "dither"];
+    reject_unsupported_enums(params, &reject)?;
+    let target = paint_target_from_params(env, m, params)?;
+    let ink = match opt_str(params, "ink")? {
+        Some(raw) => Ink::parse(raw)?,
+        None => Ink::Normal,
+    };
+    let opacity = int_to_u8(opt_i64(params, "opacity")?.unwrap_or(255), "opacity")?;
+    let clip_selection = bool_or(params, "clip_to_selection", true)?;
+    let (canvas_w, canvas_h) = {
+        let doc = m.document();
+        (
+            i64::from(doc.sprite.canvas.width),
+            i64::from(doc.sprite.canvas.height),
+        )
+    };
+    let mut colors: Vec<ColorValue> = Vec::new();
+    let mut color_lookup: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut actions: Vec<BatchAction> = Vec::new();
+    let mut bbox: Option<IntRect> = None;
+    let mut intern_color = |value: &JsonValue, field: &str| -> CoreResult<usize> {
+        let color = parse_batch_color(value, field)?;
+        let key = format!("{color:?}");
+        if let Some(index) = color_lookup.get(&key) {
+            return Ok(*index);
+        }
+        let index = colors.len();
+        colors.push(color);
+        color_lookup.insert(key, index);
+        Ok(index)
+    };
+    let add_bounds = |bounds: &mut Option<IntRect>, x0: i64, y0: i64, x1: i64, y1: i64| {
+        let cell = IntRect { x0, y0, x1, y1 };
+        *bounds = Some(match bounds.take() {
+            Some(existing) => existing.union(&cell),
+            None => cell,
+        });
+    };
+    if let Some(pixels_value) = params.get("pixels").filter(|value| !value.is_null()) {
+        let Some(items) = pixels_value.as_array() else {
+            return Err(field_error("pixels", "pixels must be an array"));
+        };
+        if items.len() > MAX_BATCH_ITEMS {
+            return Err(CoreError::limit_exceeded(format!(
+                "pixels contains {} items, limit is {MAX_BATCH_ITEMS}",
+                items.len()
+            )));
+        }
+        for (index, item) in items.iter().enumerate() {
+            let field = format!("pixels[{index}]");
+            if item.as_object().is_none() {
+                return Err(field_error(&field, "pixel entry must be an object"));
+            }
+            let x = req_i64(item, "x")?;
+            let y = req_i64(item, "y")?;
+            if x < 0 || y < 0 || x >= canvas_w || y >= canvas_h {
+                return Err(CoreError::new(
+                    ErrorCode::OutOfBounds,
+                    format!("Pixel ({x}, {y}) is outside the {canvas_w}x{canvas_h} canvas"),
+                )
+                .with_details(JsonValue::object([
+                    ("x", x.into()),
+                    ("y", y.into()),
+                    ("pixel_index", index.into()),
+                ])));
+            }
+            let color_value = item
+                .get("color")
+                .ok_or_else(|| field_error(&format!("{field}.color"), "Missing pixel color"))?;
+            let color_index = intern_color(color_value, &format!("{field}.color"))?;
+            actions.push(BatchAction {
+                kind: BatchActionKind::Pixel {
+                    x: x as i32,
+                    y: y as i32,
+                },
+                color_index,
+            });
+            add_bounds(&mut bbox, x, y, x + 1, y + 1);
+        }
+    }
+    if let Some(runs_value) = params.get("runs").filter(|value| !value.is_null()) {
+        let Some(items) = runs_value.as_array() else {
+            return Err(field_error("runs", "runs must be an array"));
+        };
+        if items.len() > MAX_BATCH_ITEMS {
+            return Err(CoreError::limit_exceeded(format!(
+                "runs contains {} items, limit is {MAX_BATCH_ITEMS}",
+                items.len()
+            )));
+        }
+        for (index, item) in items.iter().enumerate() {
+            let field = format!("runs[{index}]");
+            if item.as_object().is_none() {
+                return Err(field_error(&field, "run entry must be an object"));
+            }
+            let y = req_i64(item, "y")?;
+            if y < 0 || y >= canvas_h {
+                return Err(CoreError::new(
+                    ErrorCode::OutOfBounds,
+                    format!("Run row {y} is outside the {canvas_w}x{canvas_h} canvas"),
+                )
+                .with_details(JsonValue::object([("y", y.into()), ("run_index", index.into())])));
+            }
+            let x0 = req_i64(item, "x0")?;
+            let x1 = req_i64(item, "x1")?;
+            if x0 < -MAX_COORD || x1 > MAX_COORD || x1 <= x0 {
+                return Err(field_error(
+                    &field,
+                    "run requires x1 > x0 within coordinate bounds",
+                ));
+            }
+            let clipped_x0 = x0.max(0);
+            let clipped_x1 = x1.min(canvas_w);
+            if clipped_x1 <= clipped_x0 {
+                continue;
+            }
+            let color_value = item
+                .get("color")
+                .ok_or_else(|| field_error(&format!("{field}.color"), "Missing run color"))?;
+            let color_index = intern_color(color_value, &format!("{field}.color"))?;
+            actions.push(BatchAction {
+                kind: BatchActionKind::Run {
+                    y: y as i32,
+                    x0: clipped_x0 as i32,
+                    x1: clipped_x1 as i32,
+                },
+                color_index,
+            });
+            add_bounds(&mut bbox, clipped_x0, y, clipped_x1, y + 1);
+        }
+    }
+    if actions.is_empty() {
+        return Err(field_error(
+            "pixels",
+            "draw_pixels requires a non-empty pixels or runs array",
+        ));
+    }
+    let Some(bbox) = bbox else {
+        return Ok(JsonValue::object([
+            (
+                "changed",
+                PixelEditOutcome::unchanged().changed_json(&target.layer.id, &target.frame_id),
+            ),
+            ("no_change", true.into()),
+            ("warnings", JsonValue::Array(Vec::new())),
+            ("pixels_applied", 0i64.into()),
+        ]));
+    };
+    let background_pixel = if target.background {
+        context_background_pixel(&target, env)?
+    } else {
+        empty_pixel_for_format(target.format, target.transparent_index)
+    };
+    let (allowed, resolved, warnings) = {
+        let doc = m.document();
+        let allowed = allowed_mask(doc, clip_selection);
+        let mut resolved: Vec<(PixelValue, u8)> = Vec::with_capacity(colors.len());
+        let mut warnings: std::collections::BTreeMap<String, JsonValue> = std::collections::BTreeMap::new();
+        for color in &colors {
+            let item = resolve_color_value(doc, &target.frame_id, color)?;
+            for warning in &item.warnings {
+                let key = warning.to_json_string();
+                warnings.entry(key).or_insert_with(|| warning.clone());
+            }
+            let spec = PaintSpec {
+                color: item,
+                ink,
+                opacity,
+            };
+            let (source, effective_opacity) = prepare_paint_source(&target, &spec, &background_pixel);
+            resolved.push((source, effective_opacity));
+        }
+        (allowed, resolved, warnings)
+    };
+    let mut painted: i64 = 0;
+    let mut approximated = false;
+    let outcome = {
+        let Some(mut editor) = CelCanvasEditor::new(m.document(), &target, Some(bbox))? else {
+            return Ok(JsonValue::object([
+                (
+                    "changed",
+                    PixelEditOutcome::unchanged().changed_json(&target.layer.id, &target.frame_id),
+                ),
+                ("no_change", true.into()),
+                ("warnings", JsonValue::Array(Vec::new())),
+                ("pixels_applied", 0i64.into()),
+            ]));
+        };
+        for action in &actions {
+            let (source, effective_opacity) = resolved[action.color_index];
+            match action.kind {
+                BatchActionKind::Pixel { x, y } => {
+                    if !allowed.get(x as u32, y as u32) {
+                        continue;
+                    }
+                    let (_, approx) = editor.paint_at(x, y, source, ink, effective_opacity);
+                    approximated |= approx;
+                    painted += 1;
+                }
+                BatchActionKind::Run { y, x0, x1 } => {
+                    for x in x0..x1 {
+                        if !allowed.get(x as u32, y as u32) {
+                            continue;
+                        }
+                        let (_, approx) = editor.paint_at(x, y, source, ink, effective_opacity);
+                        approximated |= approx;
+                        painted += 1;
+                    }
+                }
+            }
+        }
+        finish_edit(env, m, &target, editor)?
+    };
+    let mut warnings = warnings;
+    if approximated && target.format == PixelFormat::Indexed8 && opacity < 255 {
+        let warning = warning_json(
+            "INDEXED_OPACITY_APPROXIMATED",
+            "Opacity < 255 on indexed documents replaces the palette index without partial transparency",
+            Some(JsonValue::object([("opacity", i64::from(opacity).into())])),
+        );
+        warnings.insert(warning.to_json_string(), warning);
+    }
+    Ok(JsonValue::object([
+        (
+            "changed",
+            outcome.changed_json(&target.layer.id, &target.frame_id),
+        ),
+        ("no_change", (!outcome.changed).into()),
+        ("warnings", JsonValue::Array(warnings.into_values().collect())),
+        ("pixels_applied", painted.into()),
+    ]))
+}
+
 pub(crate) fn op_draw_line(
     env: &OpEnv,
     m: &mut DocumentMutator,
@@ -1733,6 +2003,7 @@ pub(crate) fn op_sample_color(
         ids: Arc::clone(&app.ids),
         principal_kind: options.principal.kind,
         context: context.clone(),
+        workspace_roots: app.workspace_roots.clone(),
     };
     // Composite reads the committed snapshot (no staging), as specified for sample_color.
     let (doc, revision, _) = app.read_view(&doc_id, None, &options.principal)?;

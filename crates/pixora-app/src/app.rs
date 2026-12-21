@@ -37,6 +37,7 @@ pub(crate) struct OpEnv {
     pub ids: Arc<dyn IdGenerator>,
     pub principal_kind: PrincipalKind,
     pub context: EditingContext,
+    pub workspace_roots: Vec<crate::files::WorkspaceRoot>,
 }
 
 /// One open document plus its history engine and optional active transaction.
@@ -877,6 +878,7 @@ impl PixoraApp {
             ids: Arc::clone(&self.ids),
             principal_kind: principal.kind,
             context,
+            workspace_roots: self.workspace_roots.clone(),
         };
         Ok(env)
     }

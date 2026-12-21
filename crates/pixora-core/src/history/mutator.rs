@@ -28,6 +28,7 @@ struct PixelSession {
     base_content: Arc<CelContent>,
     current_content: Arc<CelContent>,
     dirty_local: Region,
+    staged_bytes: u64,
 }
 
 /// Mutable staging overlay over a base snapshot.
@@ -919,6 +920,7 @@ impl DocumentMutator {
                 if intermediate_id != base_id && !content_referenced(&m.working, &intermediate_id) {
                     m.working.contents.remove(&intermediate_id);
                 }
+                m.staging_bytes = m.staging_bytes.saturating_sub(session.staged_bytes);
                 effective_old = base_id;
             }
             if effective_old == new_id {
@@ -952,42 +954,75 @@ impl DocumentMutator {
         self.run_operation(|m| {
             let index = cel_index(&m.working, &layer_id, &frame_id)?;
             let key = CelKey::new(layer_id.clone(), frame_id.clone());
-            let mut old_id = m.working.sprite.cels[index].content_id.clone();
-            let mut base_content = m.working.contents.get_shared(&old_id);
-            if let Some(session) = m.sessions.remove(&key) {
-                m.log
-                    .retain(|entry| !matches!(entry, LogEntry::PixelSession(k) if k == &key));
-                let base_id = session.base_content.id().clone();
-                let intermediate_id = session.current_content.id().clone();
-                m.working.sprite.cels[index].content_id = base_id.clone();
-                if intermediate_id != base_id && !content_referenced(&m.working, &intermediate_id) {
-                    m.working.contents.remove(&intermediate_id);
-                }
-                old_id = base_id;
-                base_content = Some(Arc::clone(&session.base_content));
-            }
+            let old_id = m.working.sprite.cels[index].content_id.clone();
             if old_id == *new_content.id() {
                 return Ok(());
             }
-            if let Some(base) = base_content.clone() {
-                let region = Region::from_int_rect(crate::geometry::IntRect {
-                    x0: 0,
-                    y0: 0,
-                    x1: i64::from(new_content.width()),
-                    y1: i64::from(new_content.height()),
-                });
-                let delta = PixelContentDelta::new(base, Arc::clone(&new_content), region)?;
-                m.record_change(Change::PixelContentDelta(delta))?;
-            }
+            let current_content = m.working.contents.get_shared(&old_id).ok_or_else(|| {
+                CoreError::new(
+                    ErrorCode::CorruptState,
+                    format!("Cel content {old_id} is missing from the store"),
+                )
+            })?;
+            let region = Region::from_int_rect(crate::geometry::IntRect {
+                x0: 0,
+                y0: 0,
+                x1: i64::from(new_content.width()),
+                y1: i64::from(new_content.height()),
+            });
+            let cost = new_content.buffer().stored_bytes() + 128;
+            let existing_cost = m.sessions.get(&key).map(|session| session.staged_bytes);
+            let additional = existing_cost.map_or(cost, |old| cost.saturating_sub(old));
+            m.check_budget(additional, 1)?;
+            let cel_x = i64::from(m.working.sprite.cels[index].x);
+            let cel_y = i64::from(m.working.sprite.cels[index].y);
+            let translated = region.translate(cel_x, cel_y);
             let new_id = new_content.id().clone();
-            m.record_change(Change::SetCelContent {
-                layer_id,
-                frame_id,
-                old_content_id: old_id,
-                new_content_id: new_id,
-                content: Some(new_content),
-                old_content: base_content,
-            })
+            let base_content = if let Some(session) = m.sessions.get(&key) {
+                Arc::clone(&session.base_content)
+            } else {
+                Arc::clone(&current_content)
+            };
+            let mut next_working = m.working.clone();
+            next_working.sprite.cels[index].content_id = new_id.clone();
+            next_working.contents.insert_shared(Arc::clone(&new_content));
+            if old_id != *base_content.id() && !content_referenced(&next_working, &old_id) {
+                next_working.contents.remove(&old_id);
+            }
+            if let Some(session) = m.sessions.get_mut(&key) {
+                let old_cost = session.staged_bytes;
+                session.current_content = Arc::clone(&new_content);
+                session.dirty_local = session.dirty_local.union(&region);
+                session.staged_bytes = cost;
+                if cost >= old_cost {
+                    m.staging_bytes = m.staging_bytes.saturating_add(cost - old_cost);
+                } else {
+                    m.staging_bytes = m.staging_bytes.saturating_sub(old_cost - cost);
+                }
+            } else {
+                m.log.push(LogEntry::PixelSession(key.clone()));
+                m.sessions.insert(
+                    key,
+                    PixelSession {
+                        base_content: base_content.clone(),
+                        current_content: Arc::clone(&new_content),
+                        dirty_local: region.clone(),
+                        staged_bytes: cost,
+                    },
+                );
+                m.staging_bytes = m.staging_bytes.saturating_add(cost);
+            }
+            m.working = next_working;
+            m.command_count = m.command_count.saturating_add(1);
+            m.dirty.layer_ids.insert(layer_id);
+            m.dirty.frame_ids.insert(frame_id);
+            if let Some(translated_region) = translated {
+                m.dirty.region = m.dirty.region.union(&translated_region);
+            }
+            let area = region.area() as u64;
+            m.summary.pixel_count = Some(m.summary.pixel_count.unwrap_or(0).saturating_add(area));
+            m.summary.bounds = m.dirty.region_bounds();
+            Ok(())
         })
     }
 
@@ -1037,11 +1072,13 @@ impl DocumentMutator {
             }
             let new_content = Arc::new(CelContent::new(new_id.clone(), result.buffer));
             let cost = new_content.buffer().stored_bytes() + 128;
-            m.check_budget(cost, 1)?;
+            let key = CelKey::new(layer_id.clone(), frame_id.clone());
+            let existing_cost = m.sessions.get(&key).map(|session| session.staged_bytes);
+            let additional = existing_cost.map_or(cost, |old| cost.saturating_sub(old));
+            m.check_budget(additional, 1)?;
             let translated = result
                 .dirty
                 .translate(i64::from(cel_snapshot.x), i64::from(cel_snapshot.y));
-            let key = CelKey::new(layer_id.clone(), frame_id.clone());
             let mut next_working = m.working.clone();
             let previous_current_id = if let Some(session) = m.sessions.get(&key) {
                 session.current_content.id().clone()
@@ -1059,8 +1096,15 @@ impl DocumentMutator {
                 next_working.contents.remove(&previous_current_id);
             }
             if let Some(session) = m.sessions.get_mut(&key) {
+                let old_cost = session.staged_bytes;
                 session.current_content = Arc::clone(&new_content);
                 session.dirty_local = session.dirty_local.union(&result.dirty);
+                session.staged_bytes = cost;
+                if cost >= old_cost {
+                    m.staging_bytes = m.staging_bytes.saturating_add(cost - old_cost);
+                } else {
+                    m.staging_bytes = m.staging_bytes.saturating_sub(old_cost - cost);
+                }
             } else {
                 m.log.push(LogEntry::PixelSession(key.clone()));
                 m.sessions.insert(
@@ -1069,12 +1113,13 @@ impl DocumentMutator {
                         base_content: current_content,
                         current_content: Arc::clone(&new_content),
                         dirty_local: result.dirty.clone(),
+                        staged_bytes: cost,
                     },
                 );
+                m.staging_bytes = m.staging_bytes.saturating_add(cost);
             }
             m.working = next_working;
             m.command_count = m.command_count.saturating_add(1);
-            m.staging_bytes = m.staging_bytes.saturating_add(cost);
             m.dirty.layer_ids.insert(layer_id);
             m.dirty.frame_ids.insert(frame_id);
             if let Some(region) = translated {

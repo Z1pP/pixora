@@ -119,9 +119,9 @@ fn discover_protocol_version_profiles_and_catalog_pagination() {
         }
         id += 1;
     }
-    assert_eq!(names.len(), 59);
+    assert_eq!(names.len(), 61);
     let unique: std::collections::BTreeSet<&str> = names.iter().map(String::as_str).collect();
-    assert_eq!(unique.len(), 59);
+    assert_eq!(unique.len(), 61);
     assert_eq!(names[0], "create_document");
     assert_eq!(names[58], "cancel_task");
     assert!(names.iter().any(|n| n == "delete_layer"));
@@ -833,7 +833,7 @@ fn legacy_initialize_handshake_and_legacy_shapes_are_supported() {
         .get("tools")
         .and_then(JsonValue::as_array)
         .expect("legacy tools array");
-    assert_eq!(legacy_tools.len(), 59);
+    assert_eq!(legacy_tools.len(), 61);
     assert_eq!(s(&legacy_tools[0], "name"), "create_document");
 
     let create = send(

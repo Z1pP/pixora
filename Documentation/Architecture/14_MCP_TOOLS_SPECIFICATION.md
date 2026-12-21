@@ -8,7 +8,7 @@
 
 ### 1.1. Состав каталога
 
-Каталог v1.0 содержит **59 уникальных инструментов**:
+Каталог v1.0 содержит **59 уникальных инструментов**; post-1.0 расширения добавляют **`draw_pixels`** и **`import_image`** (итого 61 в текущем каталоге):
 
 - **55 инструментов**, перечисленных в ТЗ (9 групп; `get_pixel` указан и в Drawing, и в Inspection — это **один** инструмент, описанный в §4.8);
 - **4 вспомогательных инструмента**: `apply_operations` (атомарный массовый план), `get_history` (история/состояние Undo/Redo), `get_task_status` и `cancel_task` (фоновые задачи для клиентов без MCP Tasks extension и для единообразия).
@@ -2763,7 +2763,9 @@ meta: {
 **Разрешённые операции в `operations[].op` (v1.0):**
 
 - **Layer:** `create_layer`, `delete_layer`, `rename_layer`, `move_layer`, `set_layer_visibility`, `set_layer_opacity`, `set_layer_blend_mode`, `set_layer_properties`;
-- **Drawing:** `draw_pixel`, `draw_line`, `draw_rectangle`, `draw_ellipse`, `draw_polygon`, `fill_area`, `erase_area`, `move_layer_content`, `draw_polyline` (API-примитив);
+- **Drawing:** `draw_pixel`, `draw_pixels` (пакет пикселей/горизонтальных runs), `draw_line`, `draw_rectangle`, `draw_ellipse`, `draw_polygon`, `fill_area`, `erase_area`, `move_layer_content`, `draw_polyline` (API-примитив);
+- **Transforms/Copy (API-примитивы внутри плана):** `flip_layer` (`axis: horizontal|vertical`), `rotate_layer` (`angle: 90|180|270`, 90/270 требуют квадратный холст), `flip_frame`, `rotate_frame`, `replace_color` (`from`/`to` ColorValue или hex-строка), `copy_region` (`rect`, `dest_x`, `dest_y`, опционально `dest_layer_id`/`dest_frame_id`/`dest_frame_index`, `flip_horizontal`, `flip_vertical`, `include_transparent`), `duplicate_layer`;
+- **Import:** `import_image` (PNG из workspace root в слой/кадр: `mode=replace|overlay`);
 - **Selection:** `create_selection`, `clear_selection`, `invert_selection`, `move_selection`, `delete_selection_content`;
 - **Animation:** `create_frame`, `delete_frame`, `duplicate_frame`, `reorder_frames`, `set_frame_duration`, `set_frame_durations`, `create_animation_tag`, `update_animation_tag`, `delete_animation_tag`;
 - **Palette:** `create_palette`, `add_palette_color`, `remove_palette_color`, `set_palette_color`, `set_palette`, `set_palette_transparent_index`.
@@ -2949,9 +2951,74 @@ meta: {
 
 - **Параметры вне v1.0** (не входят в схемы, передача → `INVALID_ARGUMENT`/`UNSUPPORTED_PARAMETER`): `corner_radius`, `rotation` (фигуры), `feather`/`anti_alias` (выделение), `dither != "none"` (GIF), `gradient`, `edit_linked`, `subtags`, `split_layers`, `split_tags`, `merge_duplicates`, `trim_by_grid`, `from_tilesets`, `filename_format`, `remap_pixels`/`map_to_palette` (P1), `layer_ids` в `duplicate_frame` (P1), выбор подмножества кадров в `export_ase` (P1), `color_mode`-конверсия существующего документа (P1), `sample_color.channel` кроме RGBA (P1), `draw_polyline` как MCP-инструмент (только API-примитив в `apply_operations`).
 - **Несколько операций за один вызов** без явной транзакции: только `apply_operations`; остальные инструменты = одна операция.
-- **Все 59 инструментов** доступны в `tools/list` (с учётом scopes principal’а); read-only principal получает только читающие/preview/экспорт (если разрешён экспорт) инструменты.
+- **Все 61 инструмент** доступны в `tools/list` (с учётом scopes principal’а); read-only principal получает только читающие/preview/экспорт (если разрешён экспорт) инструменты.
 - **Лимиты по умолчанию** (политики, настраиваемые; не perf-обещания): preview 1024×1024 / 2 МиБ; onion skin ≤8 призраков; страницы 50–200; план ≤2000 операций; палитра ≤256; полигон ≤1024 точек; TTL транзакции 5 мин / max 30 мин; TTL задач — 1 ч (пример); лимиты файлов/холста/памяти/rate — конфигурация (`18_PERFORMANCE_ARCHITECTURE.md`, `16_MCP_SECURITY.md`).
 - **Детерминизм:** при одинаковых аргументах, ревизии и конфигурации ответы (включая PNG-байты preview/export) детерминированы; `request_id`/временные метки — единственные варьирующиеся поля.
+
+### 12.3. `draw_pixels`
+
+**Группа:** Batch / Drawing (post-1.0) · **Аннотации:** `readOnlyHint:false`, `destructiveHint:false`, `idempotentHint:false` · **Транзакция:** авто-транзакция или `transaction_id`; также допустим внутри `apply_operations`.
+
+**Назначение:** пакетная заливка множества цветных пикселей (`pixels`) и/или горизонтальных полуинтервалов `[x0, x1)` (`runs`) за одну правку cel: один `PixelContentDelta`, без тысяч отдельных вызовов и без перерасхода staging-бюджета. Цвет задаётся `#RRGGBB`/`#RRGGBBAA` строкой или объектом `ColorValue`. `runs` обрезаются по холсту; `pixels` обязаны быть внутри холста; до 65536 записей в каждом массиве. Должен быть непуст `pixels` или `runs`.
+
+**Input schema:**
+
+```json
+{
+  "type": "object", "additionalProperties": false,
+  "required": ["document_id"],
+  "properties": {
+    "document_id": { "$ref": "#/$defs/DocumentId" },
+    "pixels": { "type": "array", "items": { "type": "object" } },
+    "runs": { "type": "array", "items": { "type": "object" } },
+    "opacity": { "type": "integer" },
+    "ink": { "type": "string" },
+    "clip_to_selection": { "type": "boolean", "default": true },
+    "layer_id": { "$ref": "#/$defs/LayerId" },
+    "frame_id": { "$ref": "#/$defs/FrameId" },
+    "frame_index": { "type": "integer", "minimum": 0 },
+    "transaction_id": { "$ref": "#/$defs/TransactionId" },
+    "expected_revision": { "type": "integer", "minimum": 1 },
+    "idempotency_key": { "$ref": "#/$defs/IdempotencyKey" },
+    "context_id": { "$ref": "#/$defs/ContextId" }
+  }
+}
+```
+
+**Ответ (`data`):** `{document_id, revision, undo_entry_id, changed {layer_id, frame_id, content_id, dirty_region, pixels_changed}, no_change, pixels_applied, warnings}`.
+
+### 12.4. `import_image`
+
+**Группа:** Document / File (post-1.0) · **Аннотации:** `readOnlyHint:false`, `destructiveHint:false`, `idempotentHint:false` · **Транзакция:** авто-транзакция или `transaction_id`; также допустим внутри `apply_operations`.
+
+**Назначение:** импорт PNG из workspace root в существующий слой/кадр документа: `mode="replace"` заменяет содержимое целевого cel (с размещением `x,y`), `mode="overlay"` накладывает непрозрачные пиксели на существующий cel. JPEG/WebP/GIF не декодируются — их нужно предварительно конвертировать в PNG. Цвета конвертируются в цветовой режим документа (RGBA/Grayscale/Indexed с ближайшим индексом активной палитры). Фон-слой не допускается целью.
+
+**Input schema:**
+
+```json
+{
+  "type": "object", "additionalProperties": false,
+  "required": ["document_id", "path"],
+  "properties": {
+    "document_id": { "$ref": "#/$defs/DocumentId" },
+    "path": { "type": "string", "minLength": 1, "maxLength": 1024 },
+    "root_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "layer_id": { "$ref": "#/$defs/LayerId" },
+    "frame_id": { "$ref": "#/$defs/FrameId" },
+    "frame_index": { "type": "integer", "minimum": 0 },
+    "x": { "type": "integer", "default": 0 },
+    "y": { "type": "integer", "default": 0 },
+    "mode": { "type": "string", "enum": ["replace", "overlay"], "default": "replace" },
+    "clip_to_selection": { "type": "boolean", "default": true },
+    "transaction_id": { "$ref": "#/$defs/TransactionId" },
+    "expected_revision": { "type": "integer", "minimum": 1 },
+    "idempotency_key": { "$ref": "#/$defs/IdempotencyKey" },
+    "context_id": { "$ref": "#/$defs/ContextId" }
+  }
+}
+```
+
+**Ответ (`data`):** `{document_id, revision, undo_entry_id, layer_id, frame_id, path, format:"png", width, height, x, y, mode, changed {layer_id, frame_id, content_id, dirty_region, pixels_changed}, no_change, warnings}`.
 
 ---
 
