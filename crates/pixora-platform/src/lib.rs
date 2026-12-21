@@ -405,7 +405,7 @@ mod platform {
             return Err(invalid_permissions(path, "ACL inheritance is enabled for"));
         }
         let mut aces = &rest[flags_end..];
-        let mut count = 0usize;
+        let mut owner_granted = false;
         while let Some(start) = aces.find('(') {
             let after = &aces[start + 1..];
             let Some(end) = after.find(')') else {
@@ -413,18 +413,23 @@ mod platform {
             };
             let ace = &after[..end];
             let parts: Vec<&str> = ace.split(';').collect();
-            if parts.len() != 6
-                || parts[0] != "A"
-                || parts[2] != "FA"
-                || parts[5] != sid
-                || parts[1].contains("ID")
-            {
+            if parts.len() != 6 || parts[0] != "A" || parts[2] != "FA" || parts[1].contains("ID") {
                 return Err(invalid_permissions(path, "ACL grants non-owner access for"));
             }
-            count += 1;
+            let trustee = parts[5];
+            let is_owner = trustee == sid || (trustee == "LA" && sid.ends_with("-500"));
+            // Standard Windows system ACEs may be added to newly created
+            // objects on some hosts; they must be FullControl only and are
+            // never a substitute for the explicit owner grant.
+            let is_standard_system = matches!(trustee, "SY" | "S-1-5-18" | "BA" | "S-1-5-32-544");
+            if is_owner {
+                owner_granted = true;
+            } else if !is_standard_system {
+                return Err(invalid_permissions(path, "ACL grants non-owner access for"));
+            }
             aces = &after[end + 1..];
         }
-        if count == 0 {
+        if !owner_granted {
             return Err(invalid_permissions(path, "ACL has no explicit owner grant for"));
         }
         Ok(())
