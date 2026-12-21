@@ -310,10 +310,10 @@ impl UiSettings {
             self.confirmation_dialogs = value;
         }
         if let Some(value) = obj.get("mcp_profile").and_then(JsonValue::as_str) {
-            if !matches!(value, "viewer" | "artist" | "exporter") {
+            if !matches!(value, "viewer" | "artist" | "editor" | "exporter" | "admin") {
                 return Err(UiError::new(
                     "INVALID_ARGUMENT",
-                    "mcp_profile must be viewer, artist or exporter",
+                    "mcp_profile must be viewer, editor, exporter or admin (artist is a legacy alias)",
                 ));
             }
             self.mcp_profile = value.to_string();

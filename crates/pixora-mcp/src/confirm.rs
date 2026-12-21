@@ -3,6 +3,8 @@
 //! Tokens are HMAC-SHA256 authenticated with a per-instance secret and bind
 //! the principal, tool name, canonical arguments digest and expiry timestamp.
 
+use std::collections::BTreeMap;
+
 use pixora_app::JsonValue;
 
 use crate::crypto::{base64url_decode, base64url_encode, constant_time_eq, hmac_sha256, sha256_hex};
@@ -50,7 +52,65 @@ pub fn issue_request_state(
     format!("{}.{}", base64url_encode(&payload_bytes), base64url_encode(&tag))
 }
 
-/// Verifies a presented `requestState` token.
+fn verify_payload(
+    secret: &[u8; 32],
+    token: &str,
+    principal_id: &str,
+    tool: &str,
+    args: &JsonValue,
+    now_ms: u64,
+) -> Result<(u64, u64), StateCheck> {
+    let Some((payload_part, tag_part)) = token.split_once('.') else {
+        return Err(StateCheck::Invalid("malformed_state".into()));
+    };
+    if tag_part.contains('.') {
+        return Err(StateCheck::Invalid("malformed_state".into()));
+    }
+    let Some(payload_bytes) = base64url_decode(payload_part) else {
+        return Err(StateCheck::Invalid("malformed_state".into()));
+    };
+    let Some(tag) = base64url_decode(tag_part) else {
+        return Err(StateCheck::Invalid("malformed_state".into()));
+    };
+    let expected = hmac_sha256(secret, &payload_bytes);
+    if !constant_time_eq(&tag, &expected) {
+        return Err(StateCheck::Invalid("invalid_signature".into()));
+    }
+    let Ok(text) = String::from_utf8(payload_bytes) else {
+        return Err(StateCheck::Invalid("malformed_state".into()));
+    };
+    let Ok(payload) = JsonValue::parse(&text) else {
+        return Err(StateCheck::Invalid("malformed_state".into()));
+    };
+    if payload.get("v").and_then(JsonValue::as_i64) != Some(1) {
+        return Err(StateCheck::Invalid("unsupported_state_version".into()));
+    }
+    if payload.get("p").and_then(JsonValue::as_str) != Some(principal_id) {
+        return Err(StateCheck::Invalid("principal_mismatch".into()));
+    }
+    if payload.get("t").and_then(JsonValue::as_str) != Some(tool) {
+        return Err(StateCheck::Invalid("tool_mismatch".into()));
+    }
+    if payload.get("h").and_then(JsonValue::as_str) != Some(args_digest(args).as_str()) {
+        return Err(StateCheck::Invalid("args_mismatch".into()));
+    }
+    let Some(expiry) = payload.get("exp").and_then(JsonValue::as_i64) else {
+        return Err(StateCheck::Invalid("malformed_state".into()));
+    };
+    let Some(nonce) = payload
+        .get("n")
+        .and_then(JsonValue::as_i64)
+        .filter(|nonce| *nonce >= 0)
+    else {
+        return Err(StateCheck::Invalid("malformed_state".into()));
+    };
+    if now_ms >= expiry as u64 {
+        return Err(StateCheck::Expired);
+    }
+    Ok((nonce as u64, expiry as u64))
+}
+
+/// Verifies a presented `requestState` token without consuming its nonce.
 pub fn verify_request_state(
     secret: &[u8; 32],
     token: &str,
@@ -59,47 +119,65 @@ pub fn verify_request_state(
     args: &JsonValue,
     now_ms: u64,
 ) -> StateCheck {
-    let Some((payload_part, tag_part)) = token.split_once('.') else {
-        return StateCheck::Invalid("malformed_state".into());
-    };
-    if tag_part.contains('.') {
-        return StateCheck::Invalid("malformed_state".into());
+    match verify_payload(secret, token, principal_id, tool, args, now_ms) {
+        Ok(_) => StateCheck::Valid,
+        Err(state) => state,
     }
-    let Some(payload_bytes) = base64url_decode(payload_part) else {
-        return StateCheck::Invalid("malformed_state".into());
-    };
-    let Some(tag) = base64url_decode(tag_part) else {
-        return StateCheck::Invalid("malformed_state".into());
-    };
-    let expected = hmac_sha256(secret, &payload_bytes);
-    if !constant_time_eq(&tag, &expected) {
-        return StateCheck::Invalid("invalid_signature".into());
+}
+
+/// One-time confirmation redemption state.
+///
+/// A valid confirmation token's nonce is recorded together with its expiry and
+/// rejected on any later use. Expired entries are pruned on each redemption so
+/// the store stays bounded by the confirmation TTL window.
+#[derive(Debug, Default)]
+pub struct ConfirmationReplayGuard {
+    used: BTreeMap<u64, u64>,
+}
+
+impl ConfirmationReplayGuard {
+    /// Creates an empty replay guard.
+    pub fn new() -> Self {
+        Self::default()
     }
-    let Ok(text) = String::from_utf8(payload_bytes) else {
-        return StateCheck::Invalid("malformed_state".into());
-    };
-    let Ok(payload) = JsonValue::parse(&text) else {
-        return StateCheck::Invalid("malformed_state".into());
-    };
-    if payload.get("v").and_then(JsonValue::as_i64) != Some(1) {
-        return StateCheck::Invalid("unsupported_state_version".into());
+
+    /// Number of remembered nonces (tests/inspection).
+    pub fn len(&self) -> usize {
+        self.used.len()
     }
-    if payload.get("p").and_then(JsonValue::as_str) != Some(principal_id) {
-        return StateCheck::Invalid("principal_mismatch".into());
+
+    /// Returns `true` when no nonces are currently remembered.
+    pub fn is_empty(&self) -> bool {
+        self.used.is_empty()
     }
-    if payload.get("t").and_then(JsonValue::as_str) != Some(tool) {
-        return StateCheck::Invalid("tool_mismatch".into());
+
+    /// Drops remembered nonces whose token expiry is at or before `now_ms`.
+    pub fn prune_expired(&mut self, now_ms: u64) {
+        self.used.retain(|_, expires_at| *expires_at > now_ms);
     }
-    if payload.get("h").and_then(JsonValue::as_str) != Some(args_digest(args).as_str()) {
-        return StateCheck::Invalid("args_mismatch".into());
+
+    /// Verifies a token and atomically consumes its nonce. A second accepted
+    /// redemption of the same token fails with `replayed_state`.
+    pub fn verify_and_consume(
+        &mut self,
+        secret: &[u8; 32],
+        token: &str,
+        principal_id: &str,
+        tool: &str,
+        args: &JsonValue,
+        now_ms: u64,
+    ) -> StateCheck {
+        let (nonce, expiry) = match verify_payload(secret, token, principal_id, tool, args, now_ms) {
+            Ok(values) => values,
+            Err(state) => return state,
+        };
+        self.prune_expired(now_ms);
+        if self.used.contains_key(&nonce) {
+            return StateCheck::Invalid("replayed_state".into());
+        }
+        self.used.insert(nonce, expiry);
+        StateCheck::Valid
     }
-    let Some(expiry) = payload.get("exp").and_then(JsonValue::as_i64) else {
-        return StateCheck::Invalid("malformed_state".into());
-    };
-    if now_ms >= expiry as u64 {
-        return StateCheck::Expired;
-    }
-    StateCheck::Valid
 }
 
 /// Builds an MCP `InputRequiredResult` carrying an elicitation request.
@@ -220,5 +298,36 @@ mod tests {
             verify_request_state(&secret, &tampered, "mcp_artist", "delete_layer", &args, 2_000),
             StateCheck::Invalid(_)
         ));
+    }
+
+    #[test]
+    fn nonce_is_single_use_and_expired_entries_are_pruned() {
+        let secret = [9u8; 32];
+        let args = JsonValue::object([("document_id", "doc_1".into())]);
+        let mut guard = ConfirmationReplayGuard::new();
+        let first = issue_request_state(&secret, "mcp_artist", "delete_layer", &args, 1_000, 1_000, 1);
+        assert_eq!(
+            guard.verify_and_consume(&secret, &first, "mcp_artist", "delete_layer", &args, 1_500),
+            StateCheck::Valid
+        );
+        assert_eq!(guard.len(), 1);
+        assert_eq!(
+            guard.verify_and_consume(&secret, &first, "mcp_artist", "delete_layer", &args, 1_600),
+            StateCheck::Invalid("replayed_state".into())
+        );
+        // The same nonce cannot be redeemed even after its original expiry.
+        assert_eq!(
+            guard.verify_and_consume(&secret, &first, "mcp_artist", "delete_layer", &args, 2_100),
+            StateCheck::Expired
+        );
+        // A fresh token after the TTL prunes the expired entry.
+        let second = issue_request_state(&secret, "mcp_artist", "delete_layer", &args, 2_200, 1_000, 2);
+        assert_eq!(
+            guard.verify_and_consume(&secret, &second, "mcp_artist", "delete_layer", &args, 2_300),
+            StateCheck::Valid
+        );
+        assert_eq!(guard.len(), 1);
+        guard.prune_expired(3_500);
+        assert!(guard.is_empty());
     }
 }

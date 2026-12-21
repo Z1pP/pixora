@@ -11,7 +11,7 @@ use crate::catalog::{catalog, find_tool, ToolDef};
 use crate::config::ServerConfig;
 use crate::confirm::{
     input_required_result, interpret_input_responses, issue_request_state, verify_request_state,
-    InputResponse, StateCheck,
+    ConfirmationReplayGuard, InputResponse, StateCheck,
 };
 use crate::crypto::{default_secret, sha256_hex};
 use crate::jsonrpc::{
@@ -221,6 +221,7 @@ pub struct McpServer {
     tools: Vec<ToolDef>,
     request_counter: u64,
     nonce_counter: u64,
+    confirmation_guard: ConfirmationReplayGuard,
     subscriptions: BTreeMap<String, ListenSubscription>,
     rate_state: RateState,
     tools_list_cache: BTreeMap<String, JsonValue>,
@@ -437,6 +438,7 @@ impl McpServer {
             tools: catalog(),
             request_counter: 0,
             nonce_counter: 0,
+            confirmation_guard: ConfirmationReplayGuard::new(),
             subscriptions: BTreeMap::new(),
             rate_state: RateState::default(),
             tools_list_cache: BTreeMap::new(),
@@ -474,6 +476,7 @@ impl McpServer {
             tools: catalog(),
             request_counter: 0,
             nonce_counter: 0,
+            confirmation_guard: ConfirmationReplayGuard::new(),
             subscriptions: BTreeMap::new(),
             rate_state: RateState::default(),
             tools_list_cache: BTreeMap::new(),
@@ -1315,26 +1318,35 @@ impl McpServer {
         meta: &MetaInfo,
         request_id: &str,
     ) -> ConfirmationOutcome {
-        let now = self.now_ms();
-        let mode = self.config.policy.mcp.confirmation_policy;
-        let denied = |message: String, code: &str, reason: &str| {
-            ConfirmationOutcome::Respond(self.tool_error_result(
-                tool.name,
-                request_id,
+        fn denied(
+            tool: &str,
+            request_id: &str,
+            message: String,
+            code: &str,
+            reason: &str,
+        ) -> ConfirmationOutcome {
+            let envelope = error_envelope(
                 code,
                 message,
                 Some(JsonValue::object([
-                    ("operation", tool.name.into()),
+                    ("operation", tool.into()),
                     ("reason", reason.into()),
                 ])),
                 false,
-            ))
-        };
+                tool,
+                request_id,
+            );
+            ConfirmationOutcome::Respond(standard_tool_result(&envelope, true))
+        }
+        let now = self.now_ms();
+        let mode = self.config.policy.mcp.confirmation_policy;
         match mode {
             pixora_app::ConfirmationPolicy::Disabled => {
                 ConfirmationOutcome::Proceed(prepare_api_args(tool.name, args.clone(), true))
             }
             pixora_app::ConfirmationPolicy::Deny => denied(
+                tool.name,
+                request_id,
                 format!(
                     "Destructive operation {} is forbidden by the confirmation policy",
                     tool.name
@@ -1349,6 +1361,8 @@ impl McpServer {
                     ConfirmationOutcome::Proceed(prepare_api_args(tool.name, args.clone(), true))
                 } else {
                     denied(
+                        tool.name,
+                        request_id,
                         format!(
                             "Operation {} requires explicit confirmation (confirm=true) under the explicit_arg policy",
                             tool.name
@@ -1361,6 +1375,8 @@ impl McpServer {
             pixora_app::ConfirmationPolicy::Elicitation => {
                 if !meta.supports_elicitation {
                     return denied(
+                        tool.name,
+                        request_id,
                         format!(
                             "Client does not support elicitation; destructive operation {} requires user confirmation",
                             tool.name
@@ -1377,6 +1393,8 @@ impl McpServer {
                 if state_value.is_some() || responses_present {
                     let Some(token) = state_value else {
                         return denied(
+                            tool.name,
+                            request_id,
                             format!("Missing requestState for confirmation of {}", tool.name),
                             "CONFIRMATION_STATE_INVALID",
                             "missing_request_state",
@@ -1384,6 +1402,8 @@ impl McpServer {
                     };
                     if !responses_present {
                         return denied(
+                            tool.name,
+                            request_id,
                             format!("Missing inputResponses for confirmation of {}", tool.name),
                             "CONFIRMATION_STATE_INVALID",
                             "missing_input_responses",
@@ -1392,6 +1412,8 @@ impl McpServer {
                     match verify_request_state(&self.secret, token, &self.principal.id, tool.name, args, now)
                     {
                         StateCheck::Invalid(reason) => denied(
+                            tool.name,
+                            request_id,
                             format!("Invalid confirmation state for {}: {reason}", tool.name),
                             "CONFIRMATION_STATE_INVALID",
                             &reason,
@@ -1412,14 +1434,54 @@ impl McpServer {
                         }
                         StateCheck::Valid => match interpret_input_responses(params) {
                             InputResponse::Accepted => {
-                                ConfirmationOutcome::Proceed(prepare_api_args(tool.name, args.clone(), true))
+                                match self.confirmation_guard.verify_and_consume(
+                                    &self.secret,
+                                    token,
+                                    &self.principal.id,
+                                    tool.name,
+                                    args,
+                                    now,
+                                ) {
+                                    StateCheck::Valid => ConfirmationOutcome::Proceed(prepare_api_args(
+                                        tool.name,
+                                        args.clone(),
+                                        true,
+                                    )),
+                                    StateCheck::Expired => {
+                                        let (message, title) = Self::confirmation_message(tool, args);
+                                        self.nonce_counter = self.nonce_counter.saturating_add(1);
+                                        let fresh = issue_request_state(
+                                            &self.secret,
+                                            &self.principal.id,
+                                            tool.name,
+                                            args,
+                                            now,
+                                            self.config.confirmation_state_ttl_ms,
+                                            self.nonce_counter,
+                                        );
+                                        ConfirmationOutcome::Respond(input_required_result(
+                                            &message, &title, &fresh,
+                                        ))
+                                    }
+                                    StateCheck::Invalid(reason) => denied(
+                                        tool.name,
+                                        request_id,
+                                        format!("Invalid confirmation state for {}: {reason}", tool.name),
+                                        "CONFIRMATION_STATE_INVALID",
+                                        &reason,
+                                    ),
+                                }
                             }
                             InputResponse::Declined(action) => denied(
+                                tool.name,
+                                request_id,
                                 format!("User declined confirmation for {} ({action})", tool.name),
                                 "CONFIRMATION_DECLINED",
                                 &action,
                             ),
                             InputResponse::Invalid(reason) => denied(
+                                tool.name,
+                                request_id,
                                 format!("Invalid confirmation response for {}: {reason}", tool.name),
                                 "CONFIRMATION_STATE_INVALID",
                                 &reason,

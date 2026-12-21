@@ -21,6 +21,7 @@ path = "src/main.rs"
 [dependencies]
 pixora-app = { path = "../pixora-app" }
 pixora-observability = { path = "../pixora-observability" }
+pixora-platform = { path = "../pixora-platform" }
 
 [dev-dependencies]
 pixora-testkit = { path = "../pixora-testkit" }

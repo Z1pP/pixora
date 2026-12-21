@@ -21,6 +21,7 @@
 | P8 | Desktop UI | **Завершён** | [P8_CORE_REPORT.md](P8_CORE_REPORT.md), [P8_PLAN.md](P8_PLAN.md), [P8_USER_GUIDE.md](P8_USER_GUIDE.md), [IADR-0009](adr/IADR-0009-p8-desktop-ui-decisions.md) |
 | P9 | Integration · Hardening · Release | **Завершён** | [P9_CORE_REPORT.md](P9_CORE_REPORT.md), [P9_PLAN.md](P9_PLAN.md), [P9_ACCEPTANCE_MATRIX.md](P9_ACCEPTANCE_MATRIX.md), [P9_RELEASE_GUIDE.md](P9_RELEASE_GUIDE.md), [IADR-0010](adr/IADR-0010-p9-integration-hardening-release.md) |
 | P10 | Desktop App Window (post-1.0) | **Завершён** (P10-01 app-mode окно `--app-window`; P10-02 нативное окно `pixora-desktop-native`; P10-03 проверки и поставка) | [P10_PLAN.md](P10_PLAN.md), [IADR-0011](adr/IADR-0011-p10-desktop-app-window.md), [IADR-0012](adr/IADR-0012-p10-native-window-adapter.md) |
+| MCP Hardening Stage 1 | Attached RPC Security (post-1.0) | **Завершён** | [MCP_SECURITY_STAGE1_REPORT.md](MCP_SECURITY_STAGE1_REPORT.md) |
 
 ---
 

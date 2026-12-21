@@ -25,6 +25,15 @@ fn rpc_request(stream: &mut TcpStream, reader: &mut BufReader<TcpStream>, value:
     JsonValue::parse(response.trim()).expect("valid RPC response JSON")
 }
 
+fn connect_rpc(addr: SocketAddr) -> (TcpStream, BufReader<TcpStream>) {
+    let stream = TcpStream::connect(addr).expect("connect attached rpc");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("read timeout");
+    let reader = BufReader::new(stream.try_clone().expect("clone stream"));
+    (stream, reader)
+}
+
 fn mcp_options(principal_kind: &str, scopes: &[&str]) -> JsonValue {
     obj(vec![
         (
@@ -76,6 +85,26 @@ fn attached_rpc_publishes_discovery_shares_state_and_rejects_unsafe_principals()
     assert_eq!(s(&discovery, "token"), attached.token);
     assert_eq!(n(&discovery, "pid"), i64::from(std::process::id()));
     assert!(s(&discovery, "app").contains("desktop"));
+    // Discovery state is private to the current user (0700 dir / 0600 file or user-only ACL).
+    pixora_platform::verify_private_dir(&instance_dir).expect("private instance dir");
+    pixora_platform::verify_private_file(&attached.discovery_path).expect("private discovery file");
+    for profile in ["viewer", "editor", "exporter", "admin"] {
+        let token = s(&discovery, &format!("tokens.{profile}"));
+        assert_eq!(token, attached.profile_tokens[profile]);
+        assert!(token.len() >= 32);
+        assert_ne!(token, UI_TOKEN);
+    }
+    assert_eq!(
+        attached.profile_tokens["editor"], attached.token,
+        "legacy token field must remain the editor capability"
+    );
+    let distinct_tokens: std::collections::BTreeSet<&str> =
+        attached.profile_tokens.values().map(String::as_str).collect();
+    assert_eq!(
+        distinct_tokens.len(),
+        4,
+        "each capability profile needs its own token"
+    );
 
     let addr: SocketAddr = attached.endpoint.parse().expect("endpoint addr");
     assert!(addr.ip().is_loopback());
@@ -264,4 +293,226 @@ fn attached_rpc_publishes_discovery_shares_state_and_rejects_unsafe_principals()
 
     // The env variable name is part of the public contract (tests/isolated hosts).
     assert_eq!(INSTANCE_DIR_ENV, "PIXORA_DESKTOP_INSTANCE_DIR");
+}
+
+#[test]
+fn attached_capability_profiles_cannot_escalate_scopes() {
+    let ws = pixora_testkit::TempWorkspace::new("p9-attach-capabilities");
+    let instance_dir = ws.path("instances");
+    let server = WebServer::bind_with_options(
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+        DesktopApp::new(Policy::for_tests()),
+        Some(UI_TOKEN.to_string()),
+        true,
+        Some(instance_dir),
+    )
+    .expect("bind web + attached host");
+    let attached = server.attached_info().expect("attached info").clone();
+    let addr: SocketAddr = attached.endpoint.parse().expect("endpoint addr");
+    let viewer_token = attached.profile_tokens["viewer"].clone();
+    let exporter_token = attached.profile_tokens["exporter"].clone();
+    let editor_token = attached.profile_tokens["editor"].clone();
+    let admin_token = attached.profile_tokens["admin"].clone();
+    let editor_scopes = ["documents:read", "documents:create", "documents:write", "export"];
+
+    // Editor creates a document.
+    let (mut stream, mut reader) = connect_rpc(addr);
+    let created = rpc_request(
+        &mut stream,
+        &mut reader,
+        &obj(vec![
+            ("id", 1.into()),
+            ("token", editor_token.clone().into()),
+            ("action", "execute".into()),
+            ("operation", "create_document".into()),
+            (
+                "params",
+                obj(vec![
+                    ("width", 8.into()),
+                    ("height", 8.into()),
+                    ("color_mode", "rgba".into()),
+                    ("name", "Capability Test".into()),
+                ]),
+            ),
+            ("options", mcp_options("mcp", &editor_scopes)),
+        ]),
+    );
+    assert!(b(&created, "ok"));
+    assert!(b(&created, "result.ok"));
+    let doc_id = s(&created, "result.data.document_id").to_string();
+    let revision = n(&created, "result.data.revision");
+
+    // Viewer can read, even with an omitted scopes list (capability grants read).
+    let (mut stream, mut reader) = connect_rpc(addr);
+    let viewer_read = rpc_request(
+        &mut stream,
+        &mut reader,
+        &obj(vec![
+            ("id", 2.into()),
+            ("token", viewer_token.clone().into()),
+            ("action", "execute".into()),
+            ("operation", "get_document_info".into()),
+            ("params", obj(vec![("document_id", doc_id.clone().into())])),
+            ("options", mcp_options("mcp", &["documents:read"])),
+        ]),
+    );
+    assert!(b(&viewer_read, "result.ok"));
+
+    // Viewer claiming documents:write is rejected by the server-side capability check.
+    let forged = rpc_request(
+        &mut stream,
+        &mut reader,
+        &obj(vec![
+            ("id", 3.into()),
+            ("token", viewer_token.clone().into()),
+            ("action", "execute".into()),
+            ("operation", "draw_pixel".into()),
+            (
+                "params",
+                obj(vec![
+                    ("document_id", doc_id.clone().into()),
+                    ("x", 1.into()),
+                    ("y", 1.into()),
+                    ("color", obj(vec![("hex", "#FF0000FF".into())])),
+                ]),
+            ),
+            (
+                "options",
+                mcp_options("mcp", &["documents:read", "documents:write"]),
+            ),
+        ]),
+    );
+    assert!(!b(&forged, "ok"));
+    assert_eq!(s(&forged, "error.code"), "PERMISSION_DENIED");
+    drop(reader);
+    drop(stream);
+
+    // Viewer without forged scopes still cannot mutate through the Application API.
+    let (mut stream, mut reader) = connect_rpc(addr);
+    let viewer_write = rpc_request(
+        &mut stream,
+        &mut reader,
+        &obj(vec![
+            ("id", 4.into()),
+            ("token", viewer_token.clone().into()),
+            ("action", "execute".into()),
+            ("operation", "draw_pixel".into()),
+            (
+                "params",
+                obj(vec![
+                    ("document_id", doc_id.clone().into()),
+                    ("x", 1.into()),
+                    ("y", 1.into()),
+                    ("color", obj(vec![("hex", "#FF0000FF".into())])),
+                ]),
+            ),
+            ("options", mcp_options("mcp", &["documents:read"])),
+        ]),
+    );
+    assert!(b(&viewer_write, "ok"));
+    assert!(!b(&viewer_write, "result.ok"));
+    assert_eq!(s(&viewer_write, "result.error.code"), "READ_ONLY_PRINCIPAL");
+    let after_denied = rpc_request(
+        &mut stream,
+        &mut reader,
+        &obj(vec![
+            ("id", 5.into()),
+            ("token", viewer_token.clone().into()),
+            ("action", "execute".into()),
+            ("operation", "get_document_info".into()),
+            ("params", obj(vec![("document_id", doc_id.clone().into())])),
+            ("options", mcp_options("mcp", &["documents:read"])),
+        ]),
+    );
+    assert!(b(&after_denied, "result.ok"));
+    assert_eq!(n(&after_denied, "result.data.revision"), revision);
+    drop(reader);
+    drop(stream);
+
+    // Exporter can read but cannot claim write scopes.
+    let (mut stream, mut reader) = connect_rpc(addr);
+    let exporter_forged = rpc_request(
+        &mut stream,
+        &mut reader,
+        &obj(vec![
+            ("id", 6.into()),
+            ("token", exporter_token.clone().into()),
+            ("action", "execute".into()),
+            ("operation", "draw_pixel".into()),
+            (
+                "params",
+                obj(vec![
+                    ("document_id", doc_id.clone().into()),
+                    ("x", 2.into()),
+                    ("y", 2.into()),
+                    ("color", obj(vec![("hex", "#00FF00FF".into())])),
+                ]),
+            ),
+            (
+                "options",
+                mcp_options("mcp", &["documents:read", "documents:write"]),
+            ),
+        ]),
+    );
+    assert!(!b(&exporter_forged, "ok"));
+    assert_eq!(s(&exporter_forged, "error.code"), "PERMISSION_DENIED");
+    drop(reader);
+    drop(stream);
+
+    // Admin capability has the editor-scope capability and can edit.
+    let (mut stream, mut reader) = connect_rpc(addr);
+    let admin_write = rpc_request(
+        &mut stream,
+        &mut reader,
+        &obj(vec![
+            ("id", 7.into()),
+            ("token", admin_token.clone().into()),
+            ("action", "execute".into()),
+            ("operation", "draw_pixel".into()),
+            (
+                "params",
+                obj(vec![
+                    ("document_id", doc_id.clone().into()),
+                    ("x", 3.into()),
+                    ("y", 3.into()),
+                    ("color", obj(vec![("hex", "#0000FFFF".into())])),
+                ]),
+            ),
+            ("options", mcp_options("mcp", &editor_scopes)),
+        ]),
+    );
+    assert!(b(&admin_write, "result.ok"));
+    assert_eq!(n(&admin_write, "result.data.revision"), revision + 1);
+    drop(reader);
+    drop(stream);
+
+    // Missing scopes use the token's capability scopes (admin can still write).
+    let (mut stream, mut reader) = connect_rpc(addr);
+    let options_without_scopes = obj(vec![(
+        "principal",
+        obj(vec![("id", "spoofed".into()), ("kind", "mcp".into())]),
+    )]);
+    let admin_default = rpc_request(
+        &mut stream,
+        &mut reader,
+        &obj(vec![
+            ("id", 8.into()),
+            ("token", admin_token.into()),
+            ("action", "execute".into()),
+            ("operation", "draw_pixel".into()),
+            (
+                "params",
+                obj(vec![
+                    ("document_id", doc_id.clone().into()),
+                    ("x", 4.into()),
+                    ("y", 4.into()),
+                    ("color", obj(vec![("hex", "#FFFF00FF".into())])),
+                ]),
+            ),
+            ("options", options_without_scopes),
+        ]),
+    );
+    assert!(b(&admin_default, "result.ok"));
+    assert_eq!(n(&admin_default, "result.data.revision"), revision + 2);
+    let _ = viewer_token;
 }

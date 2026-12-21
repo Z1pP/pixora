@@ -83,6 +83,13 @@ fn n(value: &JsonValue, path: &str) -> i64 {
         .unwrap_or_else(|| panic!("'{path}' is not an int"))
 }
 
+fn write_private_discovery(path: &Path, bytes: &[u8]) {
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        pixora_platform::ensure_private_dir(parent).expect("private discovery directory");
+    }
+    pixora_platform::write_private_file_atomic(path, bytes).expect("write private discovery");
+}
+
 fn write_discovery_with(path: &Path, instance_id: &str, addr: &str, token: &str, created_at_ms: i64) {
     let discovery = obj(vec![
         ("protocol", ATTACH_PROTOCOL.into()),
@@ -94,7 +101,7 @@ fn write_discovery_with(path: &Path, instance_id: &str, addr: &str, token: &str,
         ("token", token.into()),
         ("created_at_ms", created_at_ms.into()),
     ]);
-    std::fs::write(path, discovery.to_json_string()).expect("write discovery");
+    write_private_discovery(path, discovery.to_json_string().as_bytes());
 }
 
 fn write_discovery(path: &Path, addr: &str, token: &str) {
@@ -308,7 +315,7 @@ fn attached_cli_forwards_tool_calls_and_transactions_over_discovery_file() {
         "unexpected error: {missing}"
     );
     let bad_proto = ws.path("bad-proto.json");
-    std::fs::write(&bad_proto, "{\"protocol\":\"wrong/9\"}").unwrap();
+    write_private_discovery(&bad_proto, b"{\"protocol\":\"wrong/9\"}");
     let err = match AttachedClient::connect(bad_proto.to_str().unwrap()) {
         Ok(_) => panic!("wrong protocol must be rejected"),
         Err(error) => error,
@@ -726,6 +733,163 @@ impl Drop for MockHost {
     fn drop(&mut self) {
         let _ = self.stop();
     }
+}
+
+#[test]
+fn attached_cli_selects_profile_capability_token_and_rejects_insecure_discovery() {
+    let ws = pixora_testkit::TempWorkspace::new("p9-mcp-profiles");
+
+    // Default-permission discovery files are rejected before parsing/connecting.
+    let insecure_dir = ws.path("insecure");
+    std::fs::create_dir_all(&insecure_dir).expect("insecure dir");
+    let insecure_file = insecure_dir.join("instance.json");
+    std::fs::write(&insecure_file, b"{}").expect("insecure file");
+    let error = AttachedClient::connect(insecure_file.to_str().expect("path"))
+        .err()
+        .expect("insecure discovery must be rejected");
+    assert!(
+        error.contains("not private"),
+        "unexpected insecure discovery error: {error}"
+    );
+
+    // A discovery file with per-profile capability tokens: --profile viewer must
+    // select the viewer token (not the legacy/editor token).
+    let private_dir = ws.path("private");
+    let discovery_path = private_dir.join("instance.json");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock");
+    let addr = listener.local_addr().expect("mock addr").to_string();
+    let viewer_token = "viewer_token_0123456789abcdef0123456789abcdef";
+    let editor_token = "editor_token_0123456789abcdef0123456789abcdef";
+    let exporter_token = "exporter_token_0123456789abcdef0123456789ab";
+    let admin_token = "admin_token_0123456789abcdef0123456789abcde";
+    let discovery = obj(vec![
+        ("protocol", ATTACH_PROTOCOL.into()),
+        ("instance_id", "desktop-profiles".into()),
+        ("app", "pixora-desktop".into()),
+        ("version", "0.1.0".into()),
+        ("pid", 4242.into()),
+        ("addr", addr.into()),
+        ("token", editor_token.into()),
+        (
+            "tokens",
+            obj(vec![
+                ("viewer", viewer_token.into()),
+                ("editor", editor_token.into()),
+                ("exporter", exporter_token.into()),
+                ("admin", admin_token.into()),
+            ]),
+        ),
+        ("created_at_ms", 1_700_000_000_000i64.into()),
+    ]);
+    write_private_discovery(&discovery_path, discovery.to_json_string().as_bytes());
+
+    let captured = Arc::new(Mutex::new(Vec::<JsonValue>::new()));
+    let captured_thread = Arc::clone(&captured);
+    let server = thread::spawn(move || {
+        let Ok((stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut reader = BufReader::new(stream.try_clone().expect("mock clone"));
+        let mut writer = stream;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                break;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let request = JsonValue::parse(trimmed).expect("mock parse");
+            captured_thread.lock().expect("captured").push(request.clone());
+            let id = request.get("id").cloned().unwrap_or(JsonValue::Null);
+            let action = request.get("action").and_then(JsonValue::as_str).unwrap_or("");
+            let response = if action == "now" {
+                obj(vec![
+                    ("id", id),
+                    ("ok", true.into()),
+                    ("result", JsonValue::Null),
+                    ("server_time_ms", 1_700_000_000_123i64.into()),
+                ])
+            } else {
+                let envelope = obj(vec![
+                    ("ok", true.into()),
+                    (
+                        "data",
+                        obj(vec![
+                            ("document_id", "doc_viewer".into()),
+                            ("revision", 1.into()),
+                            ("title", "Viewer view".into()),
+                        ]),
+                    ),
+                    ("meta", obj(vec![])),
+                ]);
+                obj(vec![
+                    ("id", id),
+                    ("ok", true.into()),
+                    ("result", envelope),
+                    ("server_time_ms", 1_700_000_000_456i64.into()),
+                ])
+            };
+            let mut out = response.to_json_string();
+            out.push('\n');
+            if writer.write_all(out.as_bytes()).is_err() || writer.flush().is_err() {
+                break;
+            }
+        }
+    });
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pixora-mcp"))
+        .args([
+            "--transport",
+            "stdio",
+            "--attach",
+            discovery_path.to_str().expect("discovery path"),
+            "--profile",
+            "viewer",
+            "--log-level",
+            "error",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn attached viewer");
+    let mut writer = BufWriter::new(child.stdin.take().expect("stdin"));
+    let mut reader = BufReader::new(child.stdout.take().expect("stdout"));
+    let response = mcp_request(
+        &mut writer,
+        &mut reader,
+        1,
+        "tools/call",
+        obj(vec![
+            ("name", "get_document_info".into()),
+            ("arguments", obj(vec![("document_id", "doc_viewer".into())])),
+        ]),
+    );
+    assert_eq!(s(&response, "result.structuredContent.data.title"), "Viewer view");
+    let requests = captured.lock().expect("captured").clone();
+    assert!(requests.len() >= 2, "expected handshake + forwarded call");
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.get("token").and_then(JsonValue::as_str) == Some(viewer_token)),
+        "viewer profile must use only the viewer capability token: {}",
+        JsonValue::Array(requests).to_json_string()
+    );
+    let execute = requests
+        .iter()
+        .find(|request| request.get("action").and_then(JsonValue::as_str) == Some("execute"))
+        .expect("execute request");
+    let scopes = at(execute, "options.principal.scopes")
+        .and_then(JsonValue::as_array)
+        .expect("principal scopes");
+    assert_eq!(scopes.len(), 1);
+    assert_eq!(scopes[0].as_str(), Some("documents:read"));
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = server.join();
 }
 
 #[test]

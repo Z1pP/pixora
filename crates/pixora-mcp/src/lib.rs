@@ -8,11 +8,13 @@
 //! * full 63-tool catalog, newline-delimited JSON-RPC stdio transport, a
 //!   loopback Streamable HTTP transport and an in-memory transport for
 //!   protocol/parity tests;
-//! * launch profiles (`viewer`, `artist`, `exporter`) that only narrow the
-//!   Application API scopes (never `lease:revoke`);
-//! * resilient attached mode (`--attach`): lazy discovery/connect when Desktop
-//!   starts later, automatic reconnect after Desktop restarts, and structured
-//!   `ATTACHED_UNAVAILABLE` errors with recovery hints while offline.
+//! * launch profiles (`viewer`, `editor`, `exporter`, `admin`; `artist` is a
+//!   legacy alias for `editor`) that only narrow the Application API scopes
+//!   (never `lease:revoke`);
+//! * secure, resilient attached mode (`--attach`): private per-user discovery
+//!   files with per-profile capability tokens, lazy discovery/connect when
+//!   Desktop starts later, automatic reconnect after Desktop restarts, and
+//!   structured `ATTACHED_UNAVAILABLE` errors with recovery hints while offline.
 //!
 //! The adapter contains no geometry, rendering, history or file-format logic:
 //! every tool call maps to `PixoraApp::execute`.

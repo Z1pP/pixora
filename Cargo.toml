@@ -6,6 +6,7 @@ members = [
     "crates/pixora-desktop",
     "crates/pixora-adapter-native",
     "crates/pixora-mcp",
+    "crates/pixora-platform",
     "crates/pixora-testkit",
     "crates/pixora-observability",
     "crates/pixora-archtests",

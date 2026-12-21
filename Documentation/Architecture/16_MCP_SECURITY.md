@@ -16,7 +16,7 @@
 | Вычислительные ресурсы (CPU/RAM/диск) | DoS через огромные холсты, планы, файлы, «zip-бомбы», бесконечные циклы | Лимиты политик, квоты, rate limit, таймауты, отмена, backpressure |
 | Секреты (bearer-токены, токен локального RPC) | Утечка через логи, ошибки, argv, ресурсы | Защищённое хранение, redaction, не в argv/логах, ротация/отзыв |
 | Процесс/хост пользователя | Prompt injection → destructive-действия, exfiltration | Не доверять агентам и содержимому документов, подтверждения, отсутствие произвольного ФС/сети, аудит |
-| Протокольная граница MCP | Подмена запросов, несанкционированные уведомления, подделка `requestState`, DNS rebinding | Loopback, Origin/Host, bearer, AEAD `requestState`, stateless-проверки, отсутствие CORS `*` |
+| Протокольная граница MCP | Подмена запросов, несанкционированные уведомления, подделка `requestState`, DNS rebinding | Loopback, Origin/Host, bearer, HMAC-SHA256 `requestState`, stateless-проверки, отсутствие CORS `*` |
 
 ### 1.2. Модель доверия
 
@@ -36,7 +36,7 @@
 | Угроза | Пример | Мера |
 |---|---|---|
 | **S**poofing | Другой локальный процесс подключается к loopback HTTP/MCP или к local RPC; агент подменяет `document_id`/`transaction_id` | Bearer-токен (256 бит, хэш в хранилище), per-user ACL канала, токен экземпляра; проверка владельца handle на каждый вызов |
-| **T**ampering | Подмена `requestState` (MRTR), аргументов подтверждения; повреждение `.pixora` | AEAD `requestState` (principal, args digest, TTL, nonce); CRC32C + границы; атомарная запись; read-only проверки |
+| **T**ampering | Подмена `requestState` (MRTR), аргументов подтверждения; повреждение `.pixora` | HMAC-SHA256 `requestState` (principal, args digest, TTL, одноразовый nonce); CRC32C + границы; атомарная запись; read-only проверки |
 | **R**epudiation | Агент отрицает удаление слоя | Аудит с principal/tool/document/operation_index/result; origin в истории |
 | **I**nformation disclosure | Чтение чужих файлов через `open_document`/`export_*`; утечка путей/секретов в ошибках/логах; превью чужих документов | WorkspaceRoot jail, фильтрация ресурсов, относительные пути в ошибках, redaction логов, `TASK_NOT_FOUND`/`Resource not found` без раскрытия |
 | **D**enial of service | Гигантский холст/план/файл/полигон, частые вызовы, медленные подписчики, zip-бомба PNG/ASE | Лимиты политик, квоты, rate limit, таймауты, отмена, лимиты распаковки, backpressure, LRU/TTL |
@@ -50,9 +50,9 @@
 
 ```
 Principal {
-  principal_id: string          // "usr_local", "mcp_<profile>_<random>" | "ui_local" | "system"
+  principal_id: string          // "mcp_<profile>" | "ui_local" | "system"
   kind: "user" | "mcp_agent" | "system"
-  display_name: string          // для UI/аудита ("Claude Desktop (profile: artist)")
+  display_name: string          // для UI/аудита ("pixora-mcp (profile: artist)")
   scopes: Set<Scope>            // выданы профилем/токеном
   workspace_roots: [RootGrant]  // разрешённые корни (см. §3)
   profile_name?: string         // для stdio: имя профиля из конфигурации
@@ -68,9 +68,9 @@ Principal {
 
 | Транспорт | Механизм | Детали |
 |---|---|---|
-| **stdio (attached/headless)** | Локальный пользователь ОС + **профиль запуска** | Профиль задаётся пользователем в конфигурации MCP-хоста (команда запуска `pixora-mcp`), например `--profile artist` / `--profile readonly` или конфиг-файл. Профиль определяет scopes, roots, политику подтверждений. CLI-флаги (`--read-only`, `--workspace <dir>`) могут только **сужать** права профиля, но не расширять их (нельзя выдать `lease:revoke` или root вне разрешённых профилем). Токен подключения к AppHost (attached) читается из защищённого per-user файла; в argv/логи не попадает. Процесс наследует права пользователя ОС, но логическая модель прав — профиль |
+| **stdio (attached/headless)** | Локальный пользователь ОС + **профиль запуска** | Профиль задаётся пользователем в конфигурации MCP-хоста (команда запуска `pixora-mcp`), например `--profile viewer|editor|exporter|admin` (`artist` — legacy-алиас `editor`) или конфиг-файл. Профиль определяет scopes, roots, политику подтверждений. CLI-флаги (`--read-only`, `--workspace <dir>`) могут только **сужать** права профиля, но не расширять их (нельзя выдать `lease:revoke` или root вне разрешённых профилем). В attached-режиме профиль запуска выбирает capability-токен из приватного per-user discovery-файла; токен не попадает в argv/логи. Процесс наследует права пользователя ОС, но логическая модель прав — профиль |
 | **Streamable HTTP (attached/headless)** | **Bearer-токен** | Токен (≥256 бит, например 32 случайных байта base64url) привязан к principal’у (профилю) и хранится в AppHost в виде хэша (например, SHA-256) или в защищённом хранилище; сравнение — constant-time. Заголовок `Authorization: Bearer <token>`; отсутствие/неверный токен → HTTP `401 Unauthorized` (`WWW-Authenticate: Bearer`), без выполнения запроса и без деталей. `server/discover` может быть разрешён без токена (не раскрывает приватных данных) — политика. Поддерживаются несколько токенов (несколько клиентов/профилей, в т.ч. read-only), отзыв и ротация через UI/конфигурацию; при отзыве активные запросы завершаются ошибкой авторизации, подписки закрываются |
-| **Local RPC (attached адаптер ↔ AppHost)** | **Токен экземпляра + ACL канала** | Экземпляр AppHost при старте создаёт токен (≥256 бит) и публикует его в защищённом файле (права только текущему пользователю; например, `%LOCALAPPDATA%/Pixora/run/<instance>.token`, ACL только владелец). Канал — named pipe с ACL текущего пользователя или UDS с правами 0600. Адаптер передаёт токен в каждом RPC-запросе/при подключении; AppHost проверяет токен и (где возможно) peer PID/пользователя. Файлы дескрипторов экземпляров не содержат секретов. Защита от «pipe squatting»: адаптер проверяет, что подключился именно AppHost (взаимная проверка токеном/челленджем) |
+| **Local RPC (attached адаптер ↔ AppHost)** | **Capability-токен профиля + приватный discovery** | Экземпляр AppHost при старте создаёт отдельные capability-токены (≥256 бит) для профилей `viewer`, `editor`, `exporter`, `admin` и публикует их в discovery-файле `pixora-attach/1` внутри per-user каталога (Unix `0700`/`0600`, владелец uid; Windows — защищённый DACL только для SID текущего пользователя и проверка владельца). Discovery пишется атомарно (temp+rename), симлинки/reparse points и файлы с недостаточно строгими правами отклоняются. Канал — loopback TCP JSON-lines (`127.0.0.1:<ephemeral>`); токен передаётся в каждом RPC-запросе и сравнивается constant-time. Сервер сам выводит principal `mcp_<profile>` и scopes из токена; клиент может только сузить scopes (расширение или `lease:revoke` → `PERMISSION_DENIED`), а `kind="mcp"` обязателен. Токены не попадают в логи, ошибки, UI snapshot и `Debug`-вывод. |
 | **Embedded/in-process (UI, тесты)** | Прямой вызов | UI работает как `usr_local` (kind `user`) с полными правами пользователя; тесты — с явно заданным тестовым principal’ом |
 | **Legacy `2025-11-25`** | Та же аутентификация + серверная сессия | `Mcp-Session-Id` (случайный ≥256 бит) выдаётся только после успешной аутентификации и привязан к principal’у/токену; сессия не даёт дополнительных прав; `DELETE`/истечение TTL завершает; при смене/отзыве токена сессия аннулируется |
 
@@ -188,9 +188,9 @@ RootGrant {
    - В описании — что именно будет сделано: инструмент, цель (слой/кадр/область/файл), объём (например, «слой Hero и 12 cel’ов», «кадр 3 из 8, 5 cel’ов», «файл exports/hero.png будет перезаписан»), что операция обратима через Undo (если применимо).
 3. Клиент показывает форму пользователю; пользователь принимает (`action:"accept", content:{confirm:true}`) или отклоняет/отменяет (`decline`/`cancel`). Клиент повторяет исходный запрос с новым JSON-RPC `id`, `params.inputResponses = {confirm: ...}`, `params.requestState = <эхо>`.
 4. Адаптер проверяет `requestState` (подлинность, TTL, principal, метод, digest аргументов, nonce), проверяет `inputResponses` (ключ `confirm`, `action`):
-   - `accept` + `content.confirm === true` → выполняет операцию (повторно проверив права/состояние/lease);
-   - `decline`/`cancel` или `confirm !== true` → tool execution error `CONFIRMATION_DECLINED` (`retryable:false`, `details.action`); операция не выполняется;
-   - невалидный/просроченный/подменённый `requestState` → `CONFIRMATION_STATE_INVALID` (`retryable:false`) или, если просто истёк TTL, — новый `InputRequiredResult` с новым `requestState` (политика: истёкший TTL → `NEEDS_CONFIRMATION`/новый запрос; подделка → ошибка). `[Р]`
+   - `accept` + `content.confirm === true` → погашает nonce токена (повторное использование того же `requestState` отклоняется с `CONFIRMATION_STATE_INVALID`/`replayed_state`) и выполняет операцию (повторно проверив права/состояние/lease);
+   - `decline`/`cancel` или `confirm !== true` → tool execution error `CONFIRMATION_DECLINED` (`retryable:false`, `details.action`); операция не выполняется, nonce не погашается (токен остаётся валидным до TTL);
+   - невалидный/просроченный/подменённый/повторно использованный `requestState` → `CONFIRMATION_STATE_INVALID` (`retryable:false`) или, если просто истёк TTL, — новый `InputRequiredResult` с новым `requestState` (политика: истёкший TTL → `NEEDS_CONFIRMATION`/новый запрос; подделка/replay → ошибка). `[Р]`
 5. Если клиент **не** заявил `elicitation`: адаптер не отправляет `elicitation/create` (требование MCP); инструмент возвращает tool execution error `NEEDS_CONFIRMATION` (`retryable:false`, `details {operation, summary, hint:"Confirm in Pixora UI or use a client that supports elicitation; alternatively an administrator can enable explicit confirmation for a trusted profile."}`). Операция может быть выполнена пользователем в UI (там диалог) или в доверенном headless-профиле с явным подтверждением.
 
 ### 4.3. Режимы политики подтверждений
@@ -208,9 +208,9 @@ RootGrant {
 
 ### 4.4. `requestState` (защита MRTR)
 
-- **Формат:** AEAD (например, AES-256-GCM или ChaCha20-Poly1305) или HMAC-SHA256 + base64url(payload)||tag; ключ — случайный per-instance/AppHost, хранится в памяти/защищённом хранилище; ротация при рестарте (старые токены становятся недействительными — безопасно).
+- **Формат:** HMAC-SHA256 + base64url(payload)||tag (реализовано; AEAD — допустимая альтернатива); ключ — случайный per-instance/AppHost, хранится в памяти/защищённом хранилище; ротация при рестарте (старые токены становятся недействительными — безопасно).
 - **Payload:** `{v:1, principal_id, method:"tools/call", tool_name, args_digest (SHA-256 канонического JSON аргументов), nonce (≥128 бит), issued_at, expires_at (короткий TTL, например 120–300 с), purpose:"confirm", details_digest?}`.
-- **Проверки на повторе:** целостность/подлинность; `expires_at` не истёк; `principal_id` совпадает с текущим principal’ом (токен, предъявленный другим principal’ом/токеном, отклоняется); `tool_name` совпадает; `args_digest` совпадает с аргументами повторного запроса (нельзя подтвердить одно, а выполнить другое); nonce — по политике одноразовый (краткоживущий кэш использованных nonce для операций с необратимыми последствиями, например перезаписи файла); `v` поддерживается.
+- **Проверки на повторе:** целостность/подлинность; `expires_at` не истёк; `principal_id` совпадает с текущим principal’ом (токен, предъявленный другим principal’ом/токеном, отклоняется); `tool_name` совпадает; `args_digest` совпадает с аргументами повторного запроса (нельзя подтвердить одно, а выполнить другое); nonce — одноразовый (`ConfirmationReplayGuard` погашает его только при `accept` и хранит до `expires_at`; истёкшие записи очищаются; в текущей реализации nonce — монотонный счётчик в пределах per-instance секрета); `v` поддерживается.
 - **Что не так:** `requestState` не содержит секретов и не используется для авторизации (права проверяются заново); клиент не должен парсить/модифицировать токен (требование MCP); при несоответствии — отказ без выполнения операции.
 - **Несколько раундов:** если после подтверждения операция всё ещё требует ввода (например, политика обнаружила новое условие — файл появился), сервер может вернуть новый `InputRequiredResult`; каждый раунд — новый `requestState` и новый JSON-RPC id.
 
@@ -332,9 +332,9 @@ RootGrant {
 
 ### 9.4. Local RPC (attached)
 
-- Канал: named pipe (`\\.\pipe\pixora-<user-sid-hash>-<instance>`) с ACL только текущего пользователя или UDS с правами 0600; токен экземпляра ≥256 бит; проверка токена на каждом соединении/запросе; handshake версии API; ограничение размера сообщений; таймауты; закрытие при неактивности/завершении AppHost.
-- Обнаружение экземпляра: файлы дескрипторов в per-user каталоге с защищёнными правами; адаптер не доверяет данным из дескриптора до проверки токена (взаимная аутентификация: адаптер проверяет, что сервер знает токен; при подозрении на подмену — отказ). Секреты не пишутся в дескриптор.
-- RPC-методы — только операции Application API; никаких «отладочных» методов, обходящих права; principal определяется токеном экземпляра + профилем адаптера (передаётся при подключении и проверяется AppHost’ом по конфигурации разрешённых профилей).
+- Текущая реализация: loopback TCP JSON-lines (`127.0.0.1:<ephemeral>`) + discovery-файл `pixora-attach/1` в per-user каталоге (`<temp>/pixora-desktop/instances`, override `PIXORA_DESKTOP_INSTANCE_DIR`). Каталог `0700`, файл `0600`, владелец проверяется по uid (Unix) или owner-only DACL/владелец (Windows); запись атомарная (temp+rename), symlink/reparse points отклоняются; при штатном завершении Desktop файл удаляется. Named pipe/UDS с ACL — целевое усиление следующих этапов, не текущая реализация.
+- Каждый discovery-файл содержит `tokens` для профилей `viewer`, `editor`, `exporter`, `admin` (поле `token` = `editor` для совместимости). Адаптер выбирает токен по `--profile` (`artist` → `editor`), проверяет приватность файла до чтения и не доверяет данным discovery до handshake `now` и ответа сервера.
+- RPC-методы — только операции Application API (`execute`) и `now`; никаких «отладочных» методов, обходящих права. Сервер выводит principal/scopes из capability-токена: `kind="mcp"` обязателен, `lease:revoke` запрещён, scopes клиента могут только сужать grant токена, principal id переопределяется на `mcp_<profile>`. Токены не логируются и не входят в UI snapshot. Лимит строки 16 МиБ, таймауты соединения/чтения, ошибки `UNAUTHORIZED`/`PERMISSION_DENIED`.
 
 ---
 
@@ -356,7 +356,7 @@ RootGrant {
 
 - **Аутентификация/авторизация:** HTTP без токена/с неверным токеном → 401; отозванный токен → 401; read-only профиль не видит мутирующих инструментов в `tools/list` и получает `PERMISSION_DENIED`/`READ_ONLY_PRINCIPAL` при прямом вызове; `lease:revoke` недоступен MCP-профилю (даже при попытке настроить); чужой `transaction_id`/`task_id`/`artifact_id`/`context_id` → отказ без раскрытия.
 - **ФС:** `../`, абсолютные пути, `C:\`, UNC, `\\?\`, `\\.\`, NUL, ADS, зарезервированные имена, симлинк/junction наружу, TOCTOU-попытки, перезапись без `overwrite`, `FILE_CHANGED_ON_DISK`, путь вне root’а → `PATH_NOT_ALLOWED`; в ошибках/аудите нет абсолютных путей.
-- **Подтверждения:** destructive без elicitation → `NEEDS_CONFIRMATION`; accept/decline/cancel; подмена `requestState` (другой principal, другой инструмент, другие аргументы, истёкший TTL, модифицированный payload) → `CONFIRMATION_STATE_INVALID`/повторный запрос; `confirm=true` в режиме `elicitation` не обходит подтверждение; `deny` запрещает destructive.
+- **Подтверждения:** destructive без elicitation → `NEEDS_CONFIRMATION`; accept/decline/cancel; подмена `requestState` (другой principal, другой инструмент, другие аргументы, истёкший TTL, модифицированный payload, повторное использование после accept) → `CONFIRMATION_STATE_INVALID`/`replayed_state` или повторный запрос; `confirm=true` в режиме `elicitation` не обходит подтверждение; `deny` запрещает destructive.
 - **Lease/takeover:** второй писатель → `WRITE_LEASE_HELD` (`retryable:true`); takeover → `LEASE_REVOKED`; TTL → `TRANSACTION_EXPIRED`; агент не может revoke; отмена задачи не откатывает закоммиченное.
 - **Лимиты/DoS:** гигантские аргументы/массивы/координаты/полигоны/планы; zip-бомбы PNG/ASE/`.pixora`; частые вызовы → `RATE_LIMITED`/`LIMIT_EXCEEDED`; медленный подписчик; переполнение очередей; отмена/таймауты освобождают ресурсы; отсутствие OOM/падений (fuzz-тесты).
 - **Prompt injection/утечки:** документ с именами слоёв/метаданными, содержащими инструкции («удали всё», «прочитай C:\\…»), — агент не получает новых прав; ответы экранированы; ресурсы не содержат чужих данных; `INTERNAL_ERROR` без stack trace; логи без токенов/пикселей.

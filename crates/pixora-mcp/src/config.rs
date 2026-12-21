@@ -12,10 +12,15 @@ use pixora_app::{scope, Policy, Principal, PrincipalKind};
 pub enum Profile {
     /// Read-only observer: document queries, previews and resources.
     Viewer,
-    /// Default local agent profile: read, create and edit documents.
+    /// Legacy default local agent profile name (maps to the `editor` capability).
     Artist,
+    /// Editor profile: read, create and edit documents.
+    Editor,
     /// Batch export profile: read + export, no document mutations.
     Exporter,
+    /// Administrator profile: full editor-scope capability token, kept distinct
+    /// from normal profiles for future instance-management operations.
+    Admin,
 }
 
 impl Profile {
@@ -24,7 +29,19 @@ impl Profile {
         match self {
             Profile::Viewer => "viewer",
             Profile::Artist => "artist",
+            Profile::Editor => "editor",
             Profile::Exporter => "exporter",
+            Profile::Admin => "admin",
+        }
+    }
+
+    /// Attached capability profile name (`artist` is a legacy alias for `editor`).
+    pub const fn capability_name(self) -> &'static str {
+        match self {
+            Profile::Viewer => "viewer",
+            Profile::Artist | Profile::Editor => "editor",
+            Profile::Exporter => "exporter",
+            Profile::Admin => "admin",
         }
     }
 
@@ -33,16 +50,23 @@ impl Profile {
         match input {
             "viewer" => Ok(Profile::Viewer),
             "artist" => Ok(Profile::Artist),
+            "editor" => Ok(Profile::Editor),
             "exporter" => Ok(Profile::Exporter),
+            "admin" => Ok(Profile::Admin),
             other => Err(format!(
-                "Unknown MCP profile {other:?}; expected viewer, artist or exporter"
+                "Unknown MCP profile {other:?}; expected viewer, editor, exporter or admin (artist is a legacy alias)"
             )),
         }
     }
 
-    /// All profiles in deterministic order.
-    pub const fn all() -> [Profile; 3] {
-        [Profile::Viewer, Profile::Artist, Profile::Exporter]
+    /// All canonical profiles in deterministic order.
+    pub const fn all() -> [Profile; 4] {
+        [
+            Profile::Viewer,
+            Profile::Editor,
+            Profile::Exporter,
+            Profile::Admin,
+        ]
     }
 }
 
@@ -134,7 +158,7 @@ impl ServerConfig {
         } else {
             match self.profile {
                 Profile::Viewer => &[scope::DOCUMENTS_READ],
-                Profile::Artist => &[
+                Profile::Artist | Profile::Editor | Profile::Admin => &[
                     scope::DOCUMENTS_READ,
                     scope::DOCUMENTS_CREATE,
                     scope::DOCUMENTS_WRITE,
@@ -166,5 +190,50 @@ impl ServerConfig {
         let default = self.policy.mcp.default_tools_page_size as usize;
         let max = self.policy.mcp.max_tools_page_size.max(1) as usize;
         default.clamp(1, max)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn profiles_map_to_server_side_capabilities_and_minimal_scopes() {
+        assert_eq!(Profile::parse("viewer"), Ok(Profile::Viewer));
+        assert_eq!(Profile::parse("editor"), Ok(Profile::Editor));
+        assert_eq!(Profile::parse("exporter"), Ok(Profile::Exporter));
+        assert_eq!(Profile::parse("admin"), Ok(Profile::Admin));
+        assert_eq!(Profile::parse("artist"), Ok(Profile::Artist));
+        assert!(Profile::parse("wizard").is_err());
+        assert_eq!(Profile::Artist.capability_name(), "editor");
+        assert_eq!(Profile::Editor.capability_name(), "editor");
+
+        let viewer = ServerConfig::new(Policy::for_tests()).with_profile(Profile::Viewer);
+        assert!(viewer.principal().has_scope(scope::DOCUMENTS_READ));
+        assert!(!viewer.principal().has_scope(scope::DOCUMENTS_WRITE));
+        assert!(!viewer.principal().has_scope(scope::DOCUMENTS_CREATE));
+
+        let editor = ServerConfig::new(Policy::for_tests()).with_profile(Profile::Editor);
+        assert!(editor.principal().has_scope(scope::DOCUMENTS_WRITE));
+        assert!(editor.principal().has_scope(scope::DOCUMENTS_CREATE));
+        assert!(!editor.principal().has_scope(scope::LEASE_REVOKE));
+        assert_eq!(editor.principal().id, "mcp_editor");
+
+        let exporter = ServerConfig::new(Policy::for_tests()).with_profile(Profile::Exporter);
+        assert!(exporter.principal().has_scope(scope::EXPORT));
+        assert!(!exporter.principal().has_scope(scope::DOCUMENTS_WRITE));
+
+        let admin = ServerConfig::new(Policy::for_tests()).with_profile(Profile::Admin);
+        assert!(admin.principal().has_scope(scope::DOCUMENTS_WRITE));
+        assert!(!admin.principal().has_scope(scope::LEASE_REVOKE));
+        assert_eq!(admin.principal().id, "mcp_admin");
+
+        let read_only = ServerConfig::new(Policy::for_tests())
+            .with_profile(Profile::Editor)
+            .with_read_only(true);
+        assert_eq!(
+            read_only.scopes(),
+            [scope::DOCUMENTS_READ.to_string()].into_iter().collect()
+        );
     }
 }

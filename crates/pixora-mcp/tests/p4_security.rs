@@ -659,6 +659,83 @@ fn mrtr_state_token_binding_tampering_cross_secret_and_expiry() {
 }
 
 #[test]
+fn confirmation_request_state_is_single_use() {
+    let mut t = artist_server();
+    let created = create_document(
+        &mut t.server,
+        1,
+        obj(vec![
+            ("width", 8.into()),
+            ("height", 8.into()),
+            ("color_mode", "rgba".into()),
+        ]),
+    );
+    let doc = s(&created, "data.document_id").to_string();
+    let layer = new_layer(&mut t.server, 2, &doc, "Temporary");
+    let args = obj(vec![
+        ("document_id", doc.clone().into()),
+        ("layer_id", layer.clone().into()),
+    ]);
+    let challenge = tool_call_one(&mut t.server, 3, "delete_layer", args.clone(), caps(true, false));
+    let token = input_required_token(response_result(&challenge));
+
+    // First accepted confirmation executes and consumes the nonce.
+    let accepted = tool_call_with(
+        &mut t.server,
+        4,
+        "delete_layer",
+        args.clone(),
+        caps(true, false),
+        confirm_extra(&token, accept_responses()),
+    );
+    let accepted_response = find_response(&accepted, 4);
+    let accepted_result = response_result(&accepted_response);
+    assert!(
+        !(b(accepted_result, "isError")),
+        "{}",
+        accepted_response.to_json_string()
+    );
+    assert_eq!(layer_count(&mut t.server, 5, &doc), 1);
+
+    // Replaying the exact same confirmed request is rejected and executes nothing.
+    let replay = tool_call_with(
+        &mut t.server,
+        6,
+        "delete_layer",
+        args.clone(),
+        caps(true, false),
+        confirm_extra(&token, accept_responses()),
+    );
+    let replay_response = find_response(&replay, 6);
+    let replay_result = response_result(&replay_response);
+    assert!(b(replay_result, "isError"));
+    let envelope = structured(&replay_response).clone();
+    assert_eq!(error_code(&envelope), "CONFIRMATION_STATE_INVALID");
+    assert_eq!(s(&envelope, "error.details.reason"), "replayed_state");
+    assert_eq!(layer_count(&mut t.server, 7, &doc), 1);
+
+    // A fresh challenge gets a new nonce and remains usable once.
+    let layer2 = new_layer(&mut t.server, 8, &doc, "Temporary 2");
+    let args2 = obj(vec![
+        ("document_id", doc.clone().into()),
+        ("layer_id", layer2.into()),
+    ]);
+    let fresh_challenge = tool_call_one(&mut t.server, 9, "delete_layer", args2.clone(), caps(true, false));
+    let fresh_token = input_required_token(response_result(&fresh_challenge));
+    assert_ne!(fresh_token, token);
+    let fresh = tool_call_with(
+        &mut t.server,
+        10,
+        "delete_layer",
+        args2,
+        caps(true, false),
+        confirm_extra(&fresh_token, accept_responses()),
+    );
+    assert!(!(b(response_result(&find_response(&fresh, 10)), "isError")));
+    assert_eq!(layer_count(&mut t.server, 11, &doc), 1);
+}
+
+#[test]
 fn lease_ownership_idempotency_revisions_and_plan_rollback() {
     let mut t = artist_server();
     let created = create_document(

@@ -1,10 +1,13 @@
 //! Attached AppHost client.
 //!
 //! Connects `pixora-mcp` to a running Pixora Desktop instance over the
-//! loopback-only AppHost RPC endpoint. The Desktop publishes a per-run
-//! discovery file (instance id, loopback address, single-use token) under the
-//! OS temp directory; the MCP adapter reads it and forwards every Application
-//! API operation to the shared in-process `PixoraApp` owned by Desktop.
+//! loopback-only AppHost RPC endpoint. The Desktop publishes a private per-user
+//! discovery file (owner-only permissions, symlink/reparse checks) with the
+//! instance id, loopback address and per-profile capability tokens (`viewer`,
+//! `editor`, `exporter`, `admin`). The adapter selects the token matching its
+//! launch profile, rejects insecure discovery files, and forwards every
+//! Application API operation to the shared in-process `PixoraApp` owned by
+//! Desktop.
 //!
 //! The client is resilient to the Desktop lifecycle:
 //! * `--attach auto` starts even when Desktop is not running yet and
@@ -18,6 +21,7 @@
 //! Request:  `{id, token, action:"execute"|"now", operation?, params?, options?}`
 //! Response: `{id, ok, result?|error?, server_time_ms}`
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -26,6 +30,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pixora_app::{CallOptions, JsonValue, Principal};
+use pixora_platform::{read_private_file, verify_private_dir};
 
 /// Discovery protocol identifier.
 pub const ATTACH_PROTOCOL: &str = "pixora-attach/1";
@@ -55,20 +60,53 @@ const PROBE_DEADLINE: Duration = Duration::from_millis(1500);
 const IO_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// One published Desktop AppHost instance.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AttachedInstance {
     pub instance_id: String,
     pub app: String,
     pub version: String,
     pub pid: i64,
     pub addr: String,
+    /// Default editor token (legacy `token` field; kept for compatibility).
     pub token: String,
+    /// Capability tokens keyed by profile name (`viewer`, `editor`, `exporter`, `admin`).
+    pub profile_tokens: BTreeMap<String, String>,
     pub created_at_ms: i64,
     pub discovery_path: PathBuf,
 }
 
+impl std::fmt::Debug for AttachedInstance {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AttachedInstance")
+            .field("instance_id", &self.instance_id)
+            .field("app", &self.app)
+            .field("version", &self.version)
+            .field("pid", &self.pid)
+            .field("addr", &self.addr)
+            .field("token", &"<redacted>")
+            .field("profile_tokens", &"<redacted>")
+            .field("created_at_ms", &self.created_at_ms)
+            .field("discovery_path", &self.discovery_path)
+            .finish()
+    }
+}
+
+impl AttachedInstance {
+    fn token_for_profile(&self, profile: &str) -> Option<&str> {
+        self.profile_tokens.get(profile).map(String::as_str)
+    }
+}
+
 fn get_str<'a>(value: &'a JsonValue, key: &str) -> Option<&'a str> {
     value.get(key).and_then(JsonValue::as_str)
+}
+
+fn valid_token(token: &str) -> bool {
+    (32..=512).contains(&token.len())
+        && token
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
 }
 
 fn parse_instance(value: &JsonValue, path: &Path) -> Result<AttachedInstance, String> {
@@ -87,9 +125,32 @@ fn parse_instance(value: &JsonValue, path: &Path) -> Result<AttachedInstance, St
         .ok_or_else(|| "Discovery file is missing addr".to_string())?
         .to_string();
     let token = get_str(value, "token")
-        .filter(|token| token.len() >= 32)
+        .filter(|token| valid_token(token))
         .ok_or_else(|| "Discovery file is missing a valid token".to_string())?
         .to_string();
+    let mut profile_tokens = BTreeMap::new();
+    if let Some(raw_tokens) = value.get("tokens").filter(|value| !value.is_null()) {
+        let Some(tokens) = raw_tokens.as_object() else {
+            return Err("Discovery file tokens must be an object".into());
+        };
+        for (profile, raw_token) in tokens {
+            if !matches!(profile.as_str(), "viewer" | "editor" | "exporter" | "admin") {
+                return Err(format!(
+                    "Discovery file contains unknown capability profile {profile:?}"
+                ));
+            }
+            let Some(profile_token) = raw_token.as_str().filter(|token| valid_token(token)) else {
+                return Err(format!(
+                    "Discovery file capability profile {profile:?} has an invalid token"
+                ));
+            };
+            profile_tokens.insert(profile.clone(), profile_token.to_string());
+        }
+    }
+    if !profile_tokens.contains_key("editor") {
+        // Legacy discovery files (and simple mocks) publish only the editor token.
+        profile_tokens.insert("editor".to_string(), token.clone());
+    }
     let parsed_addr: SocketAddr = addr
         .parse()
         .map_err(|_| format!("Discovery file has invalid addr {addr:?}"))?;
@@ -105,6 +166,7 @@ fn parse_instance(value: &JsonValue, path: &Path) -> Result<AttachedInstance, St
         pid: value.get("pid").and_then(JsonValue::as_i64).unwrap_or(0),
         addr,
         token,
+        profile_tokens,
         created_at_ms: value
             .get("created_at_ms")
             .and_then(JsonValue::as_i64)
@@ -122,16 +184,16 @@ pub fn instance_dir() -> PathBuf {
 }
 
 fn read_instance_file(path: &Path) -> Result<AttachedInstance, String> {
-    let metadata = fs::metadata(path)
-        .map_err(|error| format!("Cannot read discovery file {}: {error}", path.display()))?;
-    if metadata.len() > MAX_DISCOVERY_BYTES as u64 {
-        return Err(format!(
-            "Discovery file {} exceeds {MAX_DISCOVERY_BYTES} bytes",
-            path.display()
-        ));
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        verify_private_dir(parent).map_err(|error| {
+            format!(
+                "Cannot read discovery file {}: parent directory is not private: {error}",
+                path.display()
+            )
+        })?;
     }
-    let bytes =
-        fs::read(path).map_err(|error| format!("Cannot read discovery file {}: {error}", path.display()))?;
+    let bytes = read_private_file(path, MAX_DISCOVERY_BYTES)
+        .map_err(|error| format!("Cannot read discovery file {}: {error}", path.display()))?;
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| format!("Discovery file {} is not valid UTF-8", path.display()))?;
     let value = JsonValue::parse(text)
@@ -145,11 +207,25 @@ fn read_instance_file(path: &Path) -> Result<AttachedInstance, String> {
     parse_instance(&value, path)
 }
 
-fn list_instances() -> Vec<AttachedInstance> {
+fn list_instances() -> Result<Vec<AttachedInstance>, String> {
     let dir = instance_dir();
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return Vec::new();
-    };
+    match fs::symlink_metadata(&dir) {
+        Ok(_) => verify_private_dir(&dir).map_err(|error| {
+            format!(
+                "Discovery directory {} is not private to the current user: {error}",
+                dir.display()
+            )
+        })?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(format!(
+                "Cannot inspect discovery directory {}: {error}",
+                dir.display()
+            ))
+        }
+    }
+    let entries = fs::read_dir(&dir)
+        .map_err(|error| format!("Cannot read discovery directory {}: {error}", dir.display()))?;
     let mut instances: Vec<AttachedInstance> = entries
         .flatten()
         .map(|entry| entry.path())
@@ -161,7 +237,7 @@ fn list_instances() -> Vec<AttachedInstance> {
             .cmp(&a.created_at_ms)
             .then_with(|| a.instance_id.cmp(&b.instance_id))
     });
-    instances
+    Ok(instances)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,7 +272,7 @@ impl AttachTarget {
 fn resolve_target(target: &AttachTarget) -> Result<Vec<AttachedInstance>, String> {
     match target {
         AttachTarget::Auto => {
-            let all = list_instances();
+            let all = list_instances()?;
             if all.is_empty() {
                 return Err(format!(
                     "No Pixora Desktop instance is published in {}; start pixora-desktop (attached RPC is enabled by default)",
@@ -211,7 +287,7 @@ fn resolve_target(target: &AttachTarget) -> Result<Vec<AttachedInstance>, String
             if candidate.is_file() {
                 return Ok(vec![read_instance_file(&candidate)?]);
             }
-            let matches: Vec<AttachedInstance> = list_instances()
+            let matches: Vec<AttachedInstance> = list_instances()?
                 .into_iter()
                 .filter(|instance| instance.instance_id == *id)
                 .collect();
@@ -334,13 +410,23 @@ impl RequestFailure {
 
 struct Connection {
     instance: AttachedInstance,
+    token: String,
     reader: BufReader<TcpStream>,
     next_id: u64,
     last_server_time_ms: u64,
 }
 
 impl Connection {
-    fn connect(instance: AttachedInstance) -> Result<Self, String> {
+    fn connect(instance: AttachedInstance, capability_profile: &str) -> Result<Self, String> {
+        let token = instance
+            .token_for_profile(capability_profile)
+            .ok_or_else(|| {
+                format!(
+                    "Pixora Desktop instance '{}' does not publish capability profile '{}'",
+                    instance.instance_id, capability_profile
+                )
+            })?
+            .to_string();
         let addr: SocketAddr = instance
             .addr
             .parse()
@@ -363,6 +449,7 @@ impl Connection {
         let reader = BufReader::new(stream);
         let mut connection = Self {
             instance,
+            token,
             reader,
             next_id: 1,
             last_server_time_ms: 0,
@@ -403,7 +490,7 @@ impl Connection {
         self.next_id = self.next_id.saturating_add(1);
         let mut obj = JsonValue::object([
             ("id", (id as i64).into()),
-            ("token", self.instance.token.clone().into()),
+            ("token", self.token.clone().into()),
             ("action", action.to_string().into()),
         ]);
         if let Some(operation) = operation {
@@ -453,23 +540,24 @@ impl Connection {
 /// first one that answers the handshake without waiting for slower probes.
 /// Stale/unreachable files are skipped and the whole probe is bounded by
 /// `PROBE_DEADLINE` so an MCP request never blocks on stale local ports.
-fn connect_first(candidates: &[AttachedInstance]) -> Result<Connection, String> {
+fn connect_first(candidates: &[AttachedInstance], capability_profile: &str) -> Result<Connection, String> {
     if candidates.is_empty() {
         return Err("No Pixora Desktop discovery candidates were provided".into());
     }
     let capped = &candidates[..candidates.len().min(MAX_PROBE_CANDIDATES)];
     if capped.len() == 1 {
-        return Connection::connect(capped[0].clone());
+        return Connection::connect(capped[0].clone(), capability_profile);
     }
     let (tx, rx) = mpsc::channel::<Result<Connection, String>>();
     let mut probes = 0usize;
     let mut first_error: Option<String> = None;
     for instance in capped.iter().cloned() {
         let sender = tx.clone();
+        let profile = capability_profile.to_string();
         match std::thread::Builder::new()
             .name("pixora-attach-probe".into())
             .spawn(move || {
-                let _ = sender.send(Connection::connect(instance));
+                let _ = sender.send(Connection::connect(instance, &profile));
             }) {
             Ok(_handle) => probes += 1,
             Err(error) => {
@@ -513,9 +601,22 @@ fn connect_first(candidates: &[AttachedInstance]) -> Result<Connection, String> 
 
 /// Connected client for a running Desktop AppHost, with lazy discovery and
 /// automatic reconnect support.
+fn normalize_capability_profile(profile: &str) -> Result<&'static str, String> {
+    match profile {
+        "artist" | "editor" => Ok("editor"),
+        "viewer" => Ok("viewer"),
+        "exporter" => Ok("exporter"),
+        "admin" => Ok("admin"),
+        other => Err(format!(
+            "Unknown attached capability profile {other:?}; expected viewer, editor, exporter or admin"
+        )),
+    }
+}
+
 pub struct AttachedClient {
     reference: String,
     target: AttachTarget,
+    capability_profile: &'static str,
     connection: Option<Connection>,
     last_instance_id: Option<String>,
     last_error: Option<String>,
@@ -525,14 +626,21 @@ impl AttachedClient {
     /// Connects eagerly to a published Desktop instance (`auto`, instance id
     /// or discovery path). Fails when the reference is invalid or unreachable.
     pub fn connect(reference: &str) -> Result<Self, String> {
+        Self::connect_with_profile(reference, "editor")
+    }
+
+    /// Connects eagerly using the capability token for `profile`.
+    pub fn connect_with_profile(reference: &str, profile: &str) -> Result<Self, String> {
         let reference = reference.trim();
         let target = AttachTarget::parse(reference)?;
+        let capability_profile = normalize_capability_profile(profile)?;
         let candidates = resolve_target(&target)?;
-        let connection = connect_first(&candidates)?;
+        let connection = connect_first(&candidates, capability_profile)?;
         let last_instance_id = Some(connection.instance.instance_id.clone());
         Ok(Self {
             reference: reference.to_string(),
             target,
+            capability_profile,
             connection: Some(connection),
             last_instance_id,
             last_error: None,
@@ -543,11 +651,18 @@ impl AttachedClient {
     /// never fails when Desktop is not running yet. Every tool call retries
     /// discovery/reconnect automatically.
     pub fn lazy(reference: &str) -> Result<Self, String> {
+        Self::lazy_with_profile(reference, "editor")
+    }
+
+    /// Creates a lazy attached client bound to the capability profile token.
+    pub fn lazy_with_profile(reference: &str, profile: &str) -> Result<Self, String> {
         let reference = reference.trim();
         let target = AttachTarget::parse(reference)?;
+        let capability_profile = normalize_capability_profile(profile)?;
         let mut client = Self {
             reference: reference.to_string(),
             target,
+            capability_profile,
             connection: None,
             last_instance_id: None,
             last_error: None,
@@ -577,7 +692,9 @@ impl AttachedClient {
     }
 
     fn try_connect(&mut self) -> Result<(), String> {
-        match resolve_target(&self.target).and_then(|candidates| connect_first(&candidates)) {
+        match resolve_target(&self.target)
+            .and_then(|candidates| connect_first(&candidates, self.capability_profile))
+        {
             Ok(connection) => {
                 self.last_instance_id = Some(connection.instance.instance_id.clone());
                 self.connection = Some(connection);
