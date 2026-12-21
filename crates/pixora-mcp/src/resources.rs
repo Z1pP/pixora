@@ -559,7 +559,11 @@ impl McpServer {
         } else {
             0
         };
-        let page_size = self.config.resource_page_size.clamp(1, 200);
+        let page_size = if self.is_legacy() {
+            entries.len().max(1)
+        } else {
+            self.config.resource_page_size.clamp(1, 200)
+        };
         let end = offset.saturating_add(page_size).min(entries.len());
         let page = entries[offset..end].to_vec();
         let mut result = JsonValue::object([

@@ -193,6 +193,24 @@ pub(crate) enum ApiBackend {
     Attached(Box<AttachedClient>),
 }
 
+/// Legacy MCP session state negotiated through `initialize` (protocols up to 2025-11-25).
+#[derive(Clone, Debug)]
+struct LegacySession {
+    client_name: Option<String>,
+    agent: Option<String>,
+    supports_elicitation: bool,
+    supports_tasks: bool,
+}
+
+/// Legacy protocol revisions accepted during the `initialize` handshake.
+const LEGACY_PROTOCOL_VERSIONS: [&str; 5] = [
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+    "2024-10-07",
+];
+
 /// Embedded MCP server owning one Application API backend.
 pub struct McpServer {
     pub(crate) app: ApiBackend,
@@ -206,6 +224,8 @@ pub struct McpServer {
     subscriptions: BTreeMap<String, ListenSubscription>,
     rate_state: RateState,
     tools_list_cache: BTreeMap<String, JsonValue>,
+    legacy: Option<LegacySession>,
+    modern_seen: bool,
 }
 
 fn versions_array() -> JsonValue {
@@ -214,6 +234,10 @@ fn versions_array() -> JsonValue {
             .iter()
             .map(|version| JsonValue::String((*version).to_string())),
     )
+}
+
+fn instructions_text() -> &'static str {
+    "Pixora is a pixel-art and animation studio. This server exposes the Pixora Application API. Use explicit handles returned by tools (document_id, transaction_id, task_id, layer_id, frame_id, tag_id, palette_id); document_id=\"active\" is only a convenience for the principal's active document. Standard multi-step edit workflow: begin_transaction(document_id, expected_revision) -> edit tools with transaction_id -> get_document_preview(transaction_id, target, ...) -> inspect the image -> commit_transaction(transaction_id) as one Undo entry; rollback_transaction discards staged changes. Always inspect get_document_preview before claiming visual results. Destructive tools require user confirmation according to the server policy: when a tool returns NEEDS_CONFIRMATION or input_required, ask the user, or retry with confirm=true only when your client policy allows explicit confirmations. File tools work only inside workspace roots configured in Pixora Desktop: paths are relative to a root, root_id selects a non-primary root, save_document binds a path (Save As), and exports can write files or return artifacts. In attached mode (--attach auto) tool calls go to the running Pixora Desktop shared with its UI. If Pixora Desktop is not running, tools return ATTACHED_UNAVAILABLE (retryable=true, details.reason=desktop_unavailable): ask the user to open Pixora Desktop, then retry the same tool call; this MCP server stays running and reconnects automatically. If Desktop restarts, the next call reconnects to the new instance, but open documents and transactions from the previous Desktop process are gone (open saved files again with open_document or get_workspace_state). For ATTACHED_UNAVAILABLE with details.reason=connection_lost, the operation may or may not have been applied: verify with get_document_info or get_document_preview before retrying a mutation. Read-only resources use pixora://document/current/... and pixora://workspace/documents; prompts contain ready-made workflows."
 }
 
 fn discover_result() -> JsonValue {
@@ -230,24 +254,15 @@ fn discover_result() -> JsonValue {
                 ("prompts", JsonValue::object([("listChanged", false.into())])),
                 (
                     "extensions",
-                    JsonValue::object([(
-                        "io.modelcontextprotocol/tasks",
-                        JsonValue::empty_object(),
-                    )]),
+                    JsonValue::object([("io.modelcontextprotocol/tasks", JsonValue::empty_object())]),
                 ),
             ]),
         ),
         (
             "serverInfo",
-            JsonValue::object([
-                ("name", SERVER_NAME.into()),
-                ("version", SERVER_VERSION.into()),
-            ]),
+            JsonValue::object([("name", SERVER_NAME.into()), ("version", SERVER_VERSION.into())]),
         ),
-        (
-            "instructions",
-            "Pixora is a pixel-art and animation studio. This server exposes the Pixora Application API. Use explicit handles returned by tools (document_id, transaction_id, task_id, layer_id, frame_id, tag_id, palette_id); document_id=\"active\" is only a convenience for the principal's active document. Standard multi-step edit workflow: begin_transaction(document_id, expected_revision) -> edit tools with transaction_id -> get_document_preview(transaction_id, target, ...) -> inspect the image -> commit_transaction(transaction_id) as one Undo entry; rollback_transaction discards staged changes. Always inspect get_document_preview before claiming visual results. Destructive tools require user confirmation according to the server policy: when a tool returns NEEDS_CONFIRMATION or input_required, ask the user, or retry with confirm=true only when your client policy allows explicit confirmations. File tools work only inside workspace roots configured in Pixora Desktop: paths are relative to a root, root_id selects a non-primary root, save_document binds a path (Save As), and exports can write files or return artifacts. In attached mode (--attach auto) tool calls go to the running Pixora Desktop shared with its UI. If Pixora Desktop is not running, tools return ATTACHED_UNAVAILABLE (retryable=true, details.reason=desktop_unavailable): ask the user to open Pixora Desktop, then retry the same tool call; this MCP server stays running and reconnects automatically. If Desktop restarts, the next call reconnects to the new instance, but open documents and transactions from the previous Desktop process are gone (open saved files again with open_document or get_workspace_state). For ATTACHED_UNAVAILABLE with details.reason=connection_lost, the operation may or may not have been applied: verify with get_document_info or get_document_preview before retrying a mutation. Read-only resources use pixora://document/current/... and pixora://workspace/documents; prompts contain ready-made workflows.".into(),
-        ),
+        ("instructions", instructions_text().into()),
     ])
 }
 
@@ -425,6 +440,8 @@ impl McpServer {
             subscriptions: BTreeMap::new(),
             rate_state: RateState::default(),
             tools_list_cache: BTreeMap::new(),
+            legacy: None,
+            modern_seen: false,
         }
     }
 
@@ -460,6 +477,8 @@ impl McpServer {
             subscriptions: BTreeMap::new(),
             rate_state: RateState::default(),
             tools_list_cache: BTreeMap::new(),
+            legacy: None,
+            modern_seen: false,
         }
     }
 
@@ -482,6 +501,84 @@ impl McpServer {
     /// Whether this server forwards calls to an attached Desktop AppHost.
     pub fn is_attached(&self) -> bool {
         matches!(self.app, ApiBackend::Attached(_))
+    }
+
+    /// Whether the session negotiated a legacy MCP protocol through `initialize`.
+    pub(crate) fn is_legacy(&self) -> bool {
+        self.legacy.is_some()
+    }
+
+    /// Handles the standard MCP `initialize` handshake used by legacy clients
+    /// (revisions up to 2025-11-25, including OpenCode/OpenChamber default mode).
+    fn handle_legacy_initialize(&mut self, params: &JsonValue) -> JsonValue {
+        let requested = params
+            .get("protocolVersion")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("");
+        let negotiated = if LEGACY_PROTOCOL_VERSIONS.contains(&requested) {
+            requested
+        } else {
+            LEGACY_PROTOCOL_VERSIONS[0]
+        };
+        let client_info = params.get("clientInfo").and_then(JsonValue::as_object);
+        let client_name = client_info
+            .and_then(|info| info.get("name"))
+            .and_then(JsonValue::as_str)
+            .map(str::to_string);
+        let agent = match (
+            client_name.as_deref(),
+            client_info
+                .and_then(|info| info.get("version"))
+                .and_then(JsonValue::as_str),
+        ) {
+            (Some(name), Some(version)) => Some(format!("{name}/{version}")),
+            (Some(name), None) => Some(name.to_string()),
+            (None, Some(version)) => Some(version.to_string()),
+            (None, None) => None,
+        };
+        let capabilities = params.get("capabilities").and_then(JsonValue::as_object);
+        let supports_elicitation = capabilities
+            .and_then(|caps| caps.get("elicitation"))
+            .is_some_and(|value| value.as_object().is_some());
+        let supports_tasks = capabilities
+            .and_then(|caps| caps.get("extensions"))
+            .and_then(JsonValue::as_object)
+            .is_some_and(|extensions| extensions.contains_key("io.modelcontextprotocol/tasks"));
+        let log_client = agent.clone().or_else(|| client_name.clone());
+        self.legacy = Some(LegacySession {
+            client_name,
+            agent,
+            supports_elicitation,
+            supports_tasks,
+        });
+        let result = JsonValue::object([
+            ("protocolVersion", negotiated.into()),
+            (
+                "capabilities",
+                JsonValue::object([
+                    ("tools", JsonValue::object([("listChanged", false.into())])),
+                    (
+                        "resources",
+                        JsonValue::object([("subscribe", false.into()), ("listChanged", false.into())]),
+                    ),
+                    ("prompts", JsonValue::object([("listChanged", false.into())])),
+                ]),
+            ),
+            (
+                "serverInfo",
+                JsonValue::object([("name", SERVER_NAME.into()), ("version", SERVER_VERSION.into())]),
+            ),
+            ("instructions", instructions_text().into()),
+        ]);
+        self.log(
+            LogLevel::Info,
+            "legacy_session_started",
+            vec![
+                ("protocol_version", negotiated.into()),
+                ("client", log_client.map_or(JsonValue::Null, JsonValue::String)),
+            ],
+        );
+        result
     }
 
     /// Checks and consumes one general request token (`requests_per_second`).
@@ -825,11 +922,19 @@ impl McpServer {
                 ));
             }
         };
-        Self::validate_protocol_version(meta_value, allow_missing_version)?;
+        if self.legacy.is_none() {
+            Self::validate_protocol_version(meta_value, allow_missing_version)?;
+        }
         let mut info = MetaInfo {
             correlation_id: Some(format!("mcp:{}", id_key(id))),
             ..MetaInfo::default()
         };
+        if let Some(legacy) = &self.legacy {
+            info.agent = legacy.agent.clone();
+            info.client_name = legacy.client_name.clone();
+            info.supports_elicitation = legacy.supports_elicitation;
+            info.supports_tasks = legacy.supports_tasks;
+        }
         let Some(meta) = meta_value else {
             return Ok(info);
         };
@@ -886,14 +991,36 @@ impl McpServer {
     }
 
     fn dispatch_request(&mut self, id: &JsonValue, method: &str, params: &JsonValue) -> Vec<JsonValue> {
-        let allow_missing_version = method == "server/discover";
+        let has_modern_meta = params
+            .get("_meta")
+            .and_then(|meta| meta.get("io.modelcontextprotocol/protocolVersion"))
+            .is_some();
+        if method == "server/discover" || has_modern_meta {
+            self.modern_seen = true;
+        }
+        // Standard MCP clients (OpenCode/OpenChamber, Claude Desktop, etc.)
+        // open with `initialize`; accept it before any modern request has been
+        // observed and stay in legacy mode for this process/connection.
+        if method == "initialize"
+            && self.legacy.is_none()
+            && !self.modern_seen
+            && params
+                .get("_meta")
+                .and_then(|meta| meta.get("io.modelcontextprotocol/protocolVersion"))
+                .is_none()
+        {
+            let result = self.handle_legacy_initialize(params);
+            return vec![success_response(id.clone(), result)];
+        }
+        let allow_missing_version = method == "server/discover" || self.legacy.is_some();
         let meta = match self.build_meta(id, params, allow_missing_version) {
             Ok(meta) => meta,
             Err((code, message, data)) => {
                 return vec![error_response(id.clone(), code, message, data)];
             }
         };
-        match method {
+        let legacy = self.legacy.is_some();
+        let mut outputs = match method {
             "server/discover" => vec![success_response(id.clone(), discover_result())],
             "ping" => vec![success_response(id.clone(), JsonValue::empty_object())],
             "tools/list" => match self.handle_tools_list(id, params, &meta) {
@@ -925,7 +1052,19 @@ impl McpServer {
                     None,
                 )]
             }
+        };
+        if legacy {
+            for message in &mut outputs {
+                if let Some(obj) = message.as_object_mut() {
+                    if let Some(result) = obj.get_mut("result").and_then(JsonValue::as_object_mut) {
+                        result.remove("resultType");
+                        result.remove("ttlMs");
+                        result.remove("cacheScope");
+                    }
+                }
+            }
         }
+        outputs
     }
 
     /// Executes one Application API operation with the MCP principal.
@@ -971,6 +1110,11 @@ impl McpServer {
         params: &JsonValue,
         _meta: &MetaInfo,
     ) -> Result<JsonValue, JsonValue> {
+        let allowed: Vec<&ToolDef> = self
+            .tools
+            .iter()
+            .filter(|tool| self.principal.has_scope(tool.required_scope))
+            .collect();
         let cursor = match params.get("cursor") {
             None | Some(JsonValue::Null) => None,
             Some(JsonValue::String(value)) => Some(value.as_str()),
@@ -983,11 +1127,12 @@ impl McpServer {
                 ));
             }
         };
-        let allowed: Vec<&ToolDef> = self
-            .tools
-            .iter()
-            .filter(|tool| self.principal.has_scope(tool.required_scope))
-            .collect();
+        if self.legacy.is_some() {
+            // Legacy clients (initialize handshake) get the full catalog in one
+            // page; pagination cursors are a modern 2026-07-28 affordance.
+            let tools: Vec<JsonValue> = allowed.iter().map(|tool| tool.to_mcp_json()).collect();
+            return Ok(JsonValue::object([("tools", JsonValue::array(tools))]));
+        }
         let hash = scope_hash(&self.principal.scopes);
         let cache_key = format!("{hash}:{}", cursor.unwrap_or(""));
         if let Some(cached) = self.tools_list_cache.get(&cache_key) {
@@ -1414,11 +1559,39 @@ impl McpServer {
             return vec![success_response(id.clone(), result)];
         }
         let mut api_args = if requires_confirmation {
-            match self.handle_confirmation(&tool, &args, params, meta, &local_request_id) {
-                ConfirmationOutcome::Proceed(api_args) => api_args,
-                ConfirmationOutcome::Respond(result) => {
-                    self.log_tool_call(tool.name, false, Some("CONFIRMATION"), None, meta);
+            if self.is_legacy() {
+                // Legacy MCP clients (up to 2025-11-25) do not implement the
+                // 2026-07-28 MRTR input_required round-trip. Require explicit
+                // confirm=true instead, with an actionable tool error first.
+                let explicit = bool_arg(&args, "confirm")
+                    || (tool.name == "close_document" && bool_arg(&args, "discard"));
+                if explicit {
+                    prepare_api_args(tool.name, args.clone(), true)
+                } else {
+                    self.log_tool_call(tool.name, false, Some("NEEDS_CONFIRMATION"), None, meta);
+                    let result = self.tool_error_result(
+                        tool.name,
+                        &local_request_id,
+                        "NEEDS_CONFIRMATION",
+                        format!(
+                            "Operation {} requires explicit confirmation (confirm=true) under the legacy MCP protocol; ask the user, then retry with confirm=true.",
+                            tool.name
+                        ),
+                        Some(JsonValue::object([
+                            ("operation", tool.name.into()),
+                            ("reason", "confirmation_required".into()),
+                        ])),
+                        false,
+                    );
                     return vec![success_response(id.clone(), result)];
+                }
+            } else {
+                match self.handle_confirmation(&tool, &args, params, meta, &local_request_id) {
+                    ConfirmationOutcome::Proceed(api_args) => api_args,
+                    ConfirmationOutcome::Respond(result) => {
+                        self.log_tool_call(tool.name, false, Some("CONFIRMATION"), None, meta);
+                        return vec![success_response(id.clone(), result)];
+                    }
                 }
             }
         } else {

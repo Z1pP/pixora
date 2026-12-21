@@ -767,3 +767,193 @@ fn headless_vertical_slice_through_mcp() {
     assert!(b(&draw_top, "ok"));
     let _ = s(&draw_top, "data.changed.layer_id");
 }
+
+#[test]
+fn legacy_initialize_handshake_and_legacy_shapes_are_supported() {
+    let mut t = artist_server();
+    let raw = |id: i64, method: &str, params: JsonValue| {
+        obj(vec![
+            ("jsonrpc", "2.0".into()),
+            ("id", id.into()),
+            ("method", method.into()),
+            ("params", params),
+        ])
+    };
+
+    // Standard MCP `initialize` without 2026-07-28 `_meta` envelopes (OpenCode/OpenChamber default).
+    let init = send(
+        &mut t.server,
+        raw(
+            1,
+            "initialize",
+            obj(vec![
+                ("protocolVersion", "2025-11-25".into()),
+                (
+                    "capabilities",
+                    obj(vec![
+                        ("elicitation", JsonValue::empty_object()),
+                        ("roots", obj(vec![("listChanged", true.into())])),
+                    ]),
+                ),
+                (
+                    "clientInfo",
+                    obj(vec![("name", "opencode".into()), ("version", "2.3.0".into())]),
+                ),
+            ]),
+        ),
+    );
+    let init_result = response_result(&find_response(&init, 1)).clone();
+    assert_eq!(s(&init_result, "protocolVersion"), "2025-11-25");
+    assert_eq!(s(&init_result, "serverInfo.name"), "pixora-mcp");
+    assert!(init_result
+        .get("capabilities")
+        .and_then(|caps| caps.get("tools"))
+        .is_some());
+    assert!(!s(&init_result, "instructions").is_empty());
+    assert!(init_result.get("resultType").is_none());
+
+    let initialized = send(
+        &mut t.server,
+        obj(vec![
+            ("jsonrpc", "2.0".into()),
+            ("method", "notifications/initialized".into()),
+        ]),
+    );
+    assert!(initialized.is_empty(), "notification must not produce a response");
+
+    // Legacy clients send no _meta on later requests, get the full catalog in one page
+    // and receive classic result shapes (no resultType/ttlMs/cacheScope/nextCursor).
+    let list = send(&mut t.server, raw(2, "tools/list", JsonValue::empty_object()));
+    let list_result = response_result(&find_response(&list, 2)).clone();
+    assert!(list_result.get("resultType").is_none());
+    assert!(list_result.get("ttlMs").is_none());
+    assert!(list_result.get("cacheScope").is_none());
+    assert!(list_result.get("nextCursor").is_none());
+    let legacy_tools = list_result
+        .get("tools")
+        .and_then(JsonValue::as_array)
+        .expect("legacy tools array");
+    assert_eq!(legacy_tools.len(), 59);
+    assert_eq!(s(&legacy_tools[0], "name"), "create_document");
+
+    let create = send(
+        &mut t.server,
+        raw(
+            3,
+            "tools/call",
+            obj(vec![
+                ("name", "create_document".into()),
+                (
+                    "arguments",
+                    obj(vec![
+                        ("width", 8.into()),
+                        ("height", 8.into()),
+                        ("color_mode", "rgba".into()),
+                        ("name", "Legacy Client".into()),
+                    ]),
+                ),
+            ]),
+        ),
+    );
+    let create_result = response_result(&find_response(&create, 3)).clone();
+    assert!(create_result.get("resultType").is_none());
+    assert_eq!(
+        create_result.get("isError").and_then(JsonValue::as_bool),
+        Some(false)
+    );
+    let create_env = create_result.get("structuredContent").expect("structuredContent");
+    assert!(b(create_env, "ok"));
+    let doc = s(create_env, "data.document_id").to_string();
+    assert!(doc.starts_with("doc_"));
+
+    // Legacy protocol has no MRTR input_required round-trip: destructive tools first
+    // return an actionable NEEDS_CONFIRMATION error, then accept explicit confirm=true.
+    let create_layer = send(
+        &mut t.server,
+        raw(
+            4,
+            "tools/call",
+            obj(vec![
+                ("name", "create_layer".into()),
+                (
+                    "arguments",
+                    obj(vec![("document_id", doc.clone().into()), ("name", "Temp".into())]),
+                ),
+            ]),
+        ),
+    );
+    let layer_result = response_result(&find_response(&create_layer, 4)).clone();
+    assert_eq!(
+        layer_result.get("isError").and_then(JsonValue::as_bool),
+        Some(false)
+    );
+    let layer_env = layer_result.get("structuredContent").expect("structuredContent");
+    let layer_id = s(layer_env, "data.layer_id").to_string();
+    let delete_no_confirm = send(
+        &mut t.server,
+        raw(
+            5,
+            "tools/call",
+            obj(vec![
+                ("name", "delete_layer".into()),
+                (
+                    "arguments",
+                    obj(vec![
+                        ("document_id", doc.clone().into()),
+                        ("layer_id", layer_id.clone().into()),
+                    ]),
+                ),
+            ]),
+        ),
+    );
+    let delete_result = response_result(&find_response(&delete_no_confirm, 5)).clone();
+    assert!(delete_result.get("resultType").is_none());
+    assert_eq!(
+        delete_result.get("isError").and_then(JsonValue::as_bool),
+        Some(true)
+    );
+    let delete_env = delete_result.get("structuredContent").expect("structuredContent");
+    assert_eq!(s(delete_env, "error.code"), "NEEDS_CONFIRMATION");
+    assert_eq!(s(delete_env, "error.details.reason"), "confirmation_required");
+    let delete_confirmed = send(
+        &mut t.server,
+        raw(
+            6,
+            "tools/call",
+            obj(vec![
+                ("name", "delete_layer".into()),
+                (
+                    "arguments",
+                    obj(vec![
+                        ("document_id", doc.clone().into()),
+                        ("layer_id", layer_id.into()),
+                        ("confirm", true.into()),
+                    ]),
+                ),
+            ]),
+        ),
+    );
+    let confirmed_result = response_result(&find_response(&delete_confirmed, 6)).clone();
+    assert_eq!(
+        confirmed_result.get("isError").and_then(JsonValue::as_bool),
+        Some(false)
+    );
+
+    let resources = send(&mut t.server, raw(7, "resources/list", JsonValue::empty_object()));
+    let resources_result = response_result(&find_response(&resources, 7)).clone();
+    assert!(resources_result.get("resultType").is_none());
+    assert!(resources_result
+        .get("resources")
+        .and_then(JsonValue::as_array)
+        .is_some());
+    let prompts = send(&mut t.server, raw(8, "prompts/list", JsonValue::empty_object()));
+    let prompts_result = response_result(&find_response(&prompts, 8)).clone();
+    assert!(prompts_result.get("resultType").is_none());
+    assert_eq!(
+        prompts_result
+            .get("prompts")
+            .and_then(JsonValue::as_array)
+            .map(|items| items.len()),
+        Some(6)
+    );
+}
