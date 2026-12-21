@@ -184,7 +184,7 @@ fn p7_smoke_benchmarks_stdio_http_and_catalog() {
         },
     );
 
-    // Full 59-tool catalog listing through stdio.
+    // Full 63-tool catalog listing through stdio.
     let (mut server, _doc, _layer, _options) = setup();
     let mut id = 3_000i64;
     record(
@@ -218,7 +218,7 @@ fn p7_smoke_benchmarks_stdio_http_and_catalog() {
         },
     );
 
-    // Full 59-tool catalog listing through the HTTP handler.
+    // Full 63-tool catalog listing through the HTTP handler.
     let (mut server, _doc, _layer, _options) = setup();
     let body = request(5_000, "tools/list", JsonValue::empty_object(), client_caps).to_json_string();
     record(&harness, &mut results, "p7_b16_http_tools_list_59", 60, 5, || {

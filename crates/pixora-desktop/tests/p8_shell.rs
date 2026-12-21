@@ -99,6 +99,8 @@ fn settings_apply_validation_localization_and_themes() {
     let localized_en = pixora_desktop::i18n::localize_error("en", "WRITE_LEASE_HELD", "server says busy");
     assert!(localized_en.contains("being edited"));
     assert!(pixora_desktop::i18n::localize_error("ru", "FILE_EXISTS", "").contains("существует"));
+    assert!(pixora_desktop::i18n::localize_error("ru", "NO_SELECTION", "server").contains("выделен"));
+    assert!(pixora_desktop::i18n::localize_error("en", "NO_SELECTION", "server").contains("selection"));
     // All catalogued keys exist in both languages.
     for language in pixora_desktop::i18n::LANGUAGES {
         let strings = pixora_desktop::i18n::strings(language);
@@ -204,6 +206,125 @@ fn commands_shortcuts_and_availability_follow_state() {
     let res = t.ui.handle_shortcut("Ctrl+Z").expect("undo shortcut");
     assert_eq!(s(&res, "command"), "edit.undo");
     assert_eq!(n(&t.ui.snapshot(), "document.info.revision"), 3);
+}
+
+#[test]
+fn delete_shortcut_without_selection_is_a_quiet_noop() {
+    let mut t = test_ui();
+    let doc = create_doc(&mut t.ui, 16, 16, "rgba");
+    t.ui.api(
+        "draw_pixel",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("x", 2.into()),
+            ("y", 2.into()),
+            ("color", obj(vec![("hex", "#FF0000FF".into())])),
+        ]),
+    )
+    .expect("draw pixel");
+    t.ui.poll().expect("poll draw");
+
+    let find_command = |snap: &JsonValue, id: &str| -> JsonValue {
+        snap.get("commands")
+            .and_then(JsonValue::as_array)
+            .unwrap()
+            .iter()
+            .find(|command| command.get("id").and_then(JsonValue::as_str) == Some(id))
+            .cloned()
+            .expect("command in catalog")
+    };
+
+    let snap = t.ui.snapshot();
+    let delete_command = find_command(&snap, "selection.delete_content");
+    assert!(!b(&delete_command, "enabled"));
+    assert_eq!(s(&delete_command, "reason"), "NO_SELECTION");
+    assert_eq!(
+        snap.get("toasts")
+            .and_then(JsonValue::as_array)
+            .map(|toasts| toasts.len()),
+        Some(0)
+    );
+    let before_revision = n(&snap, "document.info.revision");
+
+    // Delete/Backspace without a selection is a quiet no-op, not an error toast.
+    for shortcut in ["Delete", "Backspace"] {
+        let res =
+            t.ui.handle_shortcut(shortcut)
+                .expect("shortcut without selection is a no-op");
+        assert!(!b(&res, "handled"));
+    }
+    let direct =
+        t.ui.web_command(
+            "command",
+            &obj(vec![
+                ("command", "selection.delete_content".into()),
+                ("args", JsonValue::empty_object()),
+            ]),
+        )
+        .expect("command without selection is a no-op");
+    assert!(b(&direct, "no_change"));
+    let web_key =
+        t.ui.web_command("key", &obj(vec![("key", "Delete".into())]))
+            .expect("web key without selection is a no-op");
+    assert!(!b(&web_key, "handled"));
+
+    let snap = t.ui.snapshot();
+    assert_eq!(n(&snap, "document.info.revision"), before_revision);
+    assert_eq!(
+        snap.get("toasts")
+            .and_then(JsonValue::as_array)
+            .map(|toasts| toasts.len()),
+        Some(0)
+    );
+
+    // With a non-empty selection the command is enabled and deletes content.
+    t.ui.api(
+        "create_selection",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            (
+                "shape",
+                obj(vec![
+                    ("type", "rectangle".into()),
+                    ("x", 1.into()),
+                    ("y", 1.into()),
+                    ("width", 4.into()),
+                    ("height", 4.into()),
+                ]),
+            ),
+        ]),
+    )
+    .expect("create selection");
+    t.ui.poll().expect("poll selection");
+    let snap = t.ui.snapshot();
+    let delete_command = find_command(&snap, "selection.delete_content");
+    assert!(b(&delete_command, "enabled"));
+    assert!(at(&delete_command, "reason").is_none());
+    let before_revision = n(&snap, "document.info.revision");
+    let res =
+        t.ui.handle_shortcut("Delete")
+            .expect("delete shortcut with selection");
+    assert!(b(&res, "handled"));
+    assert_eq!(s(&res, "command"), "selection.delete_content");
+    assert!(n(&t.ui.snapshot(), "document.info.revision") > before_revision);
+
+    // Clearing the selection disables the command again and silences Backspace.
+    t.ui.clear_selection(&doc).expect("clear selection");
+    let snap = t.ui.snapshot();
+    let delete_command = find_command(&snap, "selection.delete_content");
+    assert!(!b(&delete_command, "enabled"));
+    assert_eq!(s(&delete_command, "reason"), "NO_SELECTION");
+    let res =
+        t.ui.handle_shortcut("Backspace")
+            .expect("Backspace after clear is a no-op");
+    assert!(!b(&res, "handled"));
+    let snap = t.ui.snapshot();
+    assert_eq!(
+        snap.get("toasts")
+            .and_then(JsonValue::as_array)
+            .map(|toasts| toasts.len()),
+        Some(0)
+    );
 }
 
 #[test]

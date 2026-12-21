@@ -7,9 +7,11 @@
 
 pub mod animation;
 pub mod draw;
+pub mod import;
 pub mod layers;
 pub mod palette;
 pub mod selection;
+pub mod transform;
 
 use pixora_core::color::Palette;
 use pixora_core::geometry::BitMask;
@@ -33,6 +35,7 @@ pub(crate) fn is_mutation_op(op: &str) -> bool {
             | "set_layer_blend_mode"
             | "set_layer_properties"
             | "draw_pixel"
+            | "draw_pixels"
             | "draw_line"
             | "draw_rectangle"
             | "draw_ellipse"
@@ -42,6 +45,16 @@ pub(crate) fn is_mutation_op(op: &str) -> bool {
             | "erase_area"
             | "erase_stroke"
             | "move_layer_content"
+            | "flip_layer"
+            | "flip_frame"
+            | "rotate_layer"
+            | "rotate_frame"
+            | "replace_color"
+            | "copy_region"
+            | "outline_region"
+            | "transform_region"
+            | "duplicate_layer"
+            | "import_image"
             | "create_selection"
             | "clear_selection"
             | "invert_selection"
@@ -82,6 +95,7 @@ pub(crate) fn apply(
         "set_layer_blend_mode" => layers::op_set_layer_blend_mode(env, mutator, params),
         "set_layer_properties" => layers::op_set_layer_properties(env, mutator, params),
         "draw_pixel" => draw::op_draw_pixel(env, mutator, params),
+        "draw_pixels" => draw::op_draw_pixels(env, mutator, params),
         "draw_line" => draw::op_draw_line(env, mutator, params),
         "draw_rectangle" => draw::op_draw_rectangle(env, mutator, params),
         "draw_ellipse" => draw::op_draw_ellipse(env, mutator, params),
@@ -91,6 +105,16 @@ pub(crate) fn apply(
         "erase_area" => draw::op_erase_area(env, mutator, params),
         "erase_stroke" => draw::op_erase_stroke(env, mutator, params),
         "move_layer_content" => draw::op_move_layer_content(env, mutator, params),
+        "flip_layer" => transform::op_flip_layer(env, mutator, params),
+        "flip_frame" => transform::op_flip_frame(env, mutator, params),
+        "rotate_layer" => transform::op_rotate_layer(env, mutator, params),
+        "rotate_frame" => transform::op_rotate_frame(env, mutator, params),
+        "replace_color" => transform::op_replace_color(env, mutator, params),
+        "copy_region" => transform::op_copy_region(env, mutator, params),
+        "outline_region" => transform::op_outline_region(env, mutator, params),
+        "transform_region" => transform::op_transform_region(env, mutator, params),
+        "duplicate_layer" => transform::op_duplicate_layer(env, mutator, params),
+        "import_image" => import::op_import_image(env, mutator, params),
         "create_selection" => selection::op_create_selection(env, mutator, params),
         "clear_selection" => selection::op_clear_selection(env, mutator, params),
         "invert_selection" => selection::op_invert_selection(env, mutator, params),

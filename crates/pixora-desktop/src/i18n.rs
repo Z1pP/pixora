@@ -606,6 +606,8 @@ pub fn error_template(language: &str, code: &str) -> Option<&'static str> {
         ("FRAME_NOT_FOUND", false) => "Frame not found.",
         ("NO_ACTIVE_DOCUMENT", true) => "Нет активного документа.",
         ("NO_ACTIVE_DOCUMENT", false) => "No active document.",
+        ("NO_SELECTION", true) => "Сначала создайте непустое выделение.",
+        ("NO_SELECTION", false) => "Create a non-empty selection first.",
         ("DOCUMENT_NOT_FOUND", true) => "Документ не найден.",
         ("DOCUMENT_NOT_FOUND", false) => "Document not found.",
         ("UNSAVED_CHANGES", true) => "В документе есть несохранённые изменения.",

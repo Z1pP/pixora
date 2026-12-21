@@ -1,4 +1,4 @@
-//! P7 parity tests: every one of the 59 MCP tools is exercised through
+//! P7 parity tests: every one of the 63 MCP tools is exercised through
 //! `tools/call` and compared byte-for-byte (structuredContent) with a direct
 //! Application API call on an identically seeded app.
 //!
@@ -173,8 +173,8 @@ fn rect(x: i64, y: i64, width: i64, height: i64) -> JsonValue {
 }
 
 #[test]
-fn all_59_tools_match_direct_application_api() {
-    let (mut sc, _ws_api, _ws_mcp) = Scenario::new();
+fn all_63_tools_match_direct_application_api() {
+    let (mut sc, ws_api, ws_mcp) = Scenario::new();
 
     let created = sc.call_ok(
         "create_document",
@@ -763,6 +763,72 @@ fn all_59_tools_match_direct_application_api() {
     );
 
     sc.call_ok(
+        "draw_pixels",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("layer_id", base.clone().into()),
+            ("frame_index", 0.into()),
+            (
+                "runs",
+                JsonValue::array([obj(vec![
+                    ("y", 4.into()),
+                    ("x0", 1.into()),
+                    ("x1", 5.into()),
+                    ("color", "#112233FF".into()),
+                ])]),
+            ),
+            (
+                "pixels",
+                JsonValue::array([obj(vec![
+                    ("x", 2.into()),
+                    ("y", 2.into()),
+                    ("color", color("#445566FF")),
+                ])]),
+            ),
+        ]),
+    );
+
+    let png = pixora_app::encode_png_rgba(2, 1, &[255, 0, 0, 255, 0, 255, 0, 255]);
+    std::fs::write(ws_api.path("import.png"), &png).expect("write import png api");
+    std::fs::write(ws_mcp.path("import.png"), &png).expect("write import png mcp");
+    sc.call_ok(
+        "import_image",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("layer_id", base.clone().into()),
+            ("frame_index", 0.into()),
+            ("path", "import.png".into()),
+            ("x", 1.into()),
+            ("y", 6.into()),
+            ("mode", "overlay".into()),
+        ]),
+    );
+
+    sc.call_ok(
+        "outline_region",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("layer_id", base.clone().into()),
+            ("frame_index", 0.into()),
+            ("color", color("#000000FF")),
+            ("thickness", 1.into()),
+            ("connectivity", 4.into()),
+        ]),
+    );
+    sc.call_ok(
+        "transform_region",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("layer_id", base.clone().into()),
+            ("frame_index", 0.into()),
+            ("rect", rect(1, 1, 3, 5)),
+            ("dx", 2.into()),
+            ("dy", 2.into()),
+            ("flip_horizontal", true.into()),
+        ]),
+    );
+
+    sc.call_ok(
         "close_document",
         obj(vec![
             ("document_id", doc.clone().into()),
@@ -777,5 +843,5 @@ fn all_59_tools_match_direct_application_api() {
         missing.is_empty() && extra.is_empty(),
         "coverage mismatch: missing={missing:?} extra={extra:?}"
     );
-    assert_eq!(sc.covered.len(), 59);
+    assert_eq!(sc.covered.len(), 63);
 }

@@ -94,21 +94,28 @@ pub(crate) fn normalize_relative_path(raw: &str) -> CoreResult<String> {
     Ok(segments.join("/"))
 }
 
-/// Selects a root (explicit id or the single/first configured root).
-pub(crate) fn select_root<'a>(app: &'a PixoraApp, root_id: Option<&str>) -> CoreResult<&'a WorkspaceRoot> {
-    if app.workspace_roots.is_empty() {
+/// Selects a root from an explicit root list (used by file-aware mutations).
+pub(crate) fn select_root_from<'a>(
+    roots: &'a [WorkspaceRoot],
+    root_id: Option<&str>,
+) -> CoreResult<&'a WorkspaceRoot> {
+    if roots.is_empty() {
         return Err(path_not_allowed(
             "No workspace root is configured; configure a root before file operations",
         ));
     }
     match root_id {
-        Some(id) => app
-            .workspace_roots
+        Some(id) => roots
             .iter()
             .find(|root| root.root_id == id)
             .ok_or_else(|| path_not_allowed(format!("Unknown workspace root {id:?}"))),
-        None => Ok(&app.workspace_roots[0]),
+        None => Ok(&roots[0]),
     }
+}
+
+/// Selects a root (explicit id or the single/first configured root).
+pub(crate) fn select_root<'a>(app: &'a PixoraApp, root_id: Option<&str>) -> CoreResult<&'a WorkspaceRoot> {
+    select_root_from(&app.workspace_roots, root_id)
 }
 
 fn canonical_root(root: &WorkspaceRoot) -> CoreResult<PathBuf> {

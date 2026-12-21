@@ -5,7 +5,7 @@
 //! * modern MCP revision `2026-07-28` (`server/discover`, `tools/*`,
 //!   `resources/*`, `prompts/*`, `subscriptions/listen`, MRTR confirmations,
 //!   Tasks extension APIs, progress/cancellation);
-//! * full 59-tool catalog, newline-delimited JSON-RPC stdio transport, a
+//! * full 63-tool catalog, newline-delimited JSON-RPC stdio transport, a
 //!   loopback Streamable HTTP transport and an in-memory transport for
 //!   protocol/parity tests;
 //! * launch profiles (`viewer`, `artist`, `exporter`) that only narrow the

@@ -2075,8 +2075,11 @@ document.addEventListener("click", async ev => {
   } catch (e) { showError(e); }
 });
 async function handleSelectionDelete() {
+  const doc = activeDoc();
+  const sel = (doc && doc.selection && doc.selection.selection) || {};
+  if (!doc || !sel.non_empty) return;
   confirmDialog(t("panel.confirm", "Confirmation"), t("dialog.confirm_delete_selection", "Delete selection content?"), async () => {
-    await doAction(() => api("selection/delete_content", { document_id: activeDoc().document_id, confirm: true }));
+    await doAction(() => api("selection/delete_content", { document_id: doc.document_id, confirm: true }));
   });
 }
 document.addEventListener("change", async ev => {

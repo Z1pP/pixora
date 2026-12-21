@@ -46,6 +46,7 @@ fn op_env_from(app: &PixoraApp, _options: &CallOptions, context: &EditingContext
         ids: std::sync::Arc::clone(&app.ids),
         principal_kind: _options.principal.kind,
         context: context.clone(),
+        workspace_roots: app.workspace_roots.clone(),
     }
 }
 

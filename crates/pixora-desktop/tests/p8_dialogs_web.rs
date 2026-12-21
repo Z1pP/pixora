@@ -82,6 +82,7 @@ fn web_shell_security_headers_spa_and_error_statuses() {
         "role=\"dialog\"",
         "aria-live=\"polite\"",
         "data-action=\"tool\"",
+        "if (!doc || !sel.non_empty) return;",
         "data-action=\"zoom-fit\"",
         "data-action=\"toggle-grid\"",
         "data-action=\"dialog-shortcuts\"",

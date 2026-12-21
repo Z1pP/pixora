@@ -136,7 +136,7 @@ fn parse_args(args: &[String]) -> Result<Option<Cli>, String> {
                     ));
                 }
                 return Err(
-                    "Legacy compatibility layer 2025-11-25 is disabled in this build; modern 2026-07-28 is the supported protocol".into(),
+                    "Legacy protocol 2025-11-25 is negotiated automatically via the standard initialize handshake; --legacy-compat is not required".into(),
                 );
             }
             "--profile" => {

@@ -22,7 +22,8 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pixora_app::{CallOptions, JsonValue, Principal};
 
@@ -42,8 +43,14 @@ const MAX_PROBE_CANDIDATES: usize = 128;
 /// loopback endpoint accepts immediately; stale ports on Windows can take
 /// seconds to report refusal, so keep the probe short.
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
-/// Timeout for the `now` handshake right after connecting.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Timeout for the `now` handshake right after connecting. A real Desktop
+/// answers on loopback in milliseconds; a stale port that now belongs to
+/// another local service must not stall the MCP request.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Overall deadline for probing all published discovery candidates. The first
+/// candidate that completes the handshake wins; slow/stale probes are ignored
+/// instead of delaying the tool call past client request timeouts.
+const PROBE_DEADLINE: Duration = Duration::from_millis(1500);
 /// Read/write timeout for regular RPC requests.
 const IO_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -443,7 +450,9 @@ impl Connection {
 }
 
 /// Connects to discovery candidates in parallel (newest first); returns the
-/// first one that answers the handshake. Stale/unreachable files are skipped.
+/// first one that answers the handshake without waiting for slower probes.
+/// Stale/unreachable files are skipped and the whole probe is bounded by
+/// `PROBE_DEADLINE` so an MCP request never blocks on stale local ports.
 fn connect_first(candidates: &[AttachedInstance]) -> Result<Connection, String> {
     if candidates.is_empty() {
         return Err("No Pixora Desktop discovery candidates were provided".into());
@@ -452,30 +461,42 @@ fn connect_first(candidates: &[AttachedInstance]) -> Result<Connection, String> 
     if capped.len() == 1 {
         return Connection::connect(capped[0].clone());
     }
-    let results: Vec<Result<Connection, String>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = capped
-            .iter()
-            .cloned()
-            .map(|instance| scope.spawn(move || Connection::connect(instance)))
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| {
-                handle
-                    .join()
-                    .unwrap_or_else(|_| Err("Attached AppHost probe thread panicked".into()))
-            })
-            .collect()
-    });
+    let (tx, rx) = mpsc::channel::<Result<Connection, String>>();
+    let mut probes = 0usize;
     let mut first_error: Option<String> = None;
-    for result in results {
-        match result {
-            Ok(connection) => return Ok(connection),
+    for instance in capped.iter().cloned() {
+        let sender = tx.clone();
+        match std::thread::Builder::new()
+            .name("pixora-attach-probe".into())
+            .spawn(move || {
+                let _ = sender.send(Connection::connect(instance));
+            }) {
+            Ok(_handle) => probes += 1,
             Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(format!("Failed to spawn attach probe thread: {error}"));
+                }
+            }
+        }
+    }
+    drop(tx);
+    let deadline = Instant::now() + PROBE_DEADLINE;
+    let mut remaining = probes;
+    while remaining > 0 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match rx.recv_timeout(left) {
+            Ok(Ok(connection)) => return Ok(connection),
+            Ok(Err(error)) => {
+                remaining -= 1;
                 if first_error.is_none() {
                     first_error = Some(error);
                 }
             }
+            Err(RecvTimeoutError::Timeout) => break,
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
     let newest = &capped[0];
@@ -485,7 +506,8 @@ fn connect_first(candidates: &[AttachedInstance]) -> Result<Connection, String> 
         instance_dir().display(),
         newest.instance_id,
         newest.addr,
-        first_error.unwrap_or_else(|| "unknown connection error".into())
+        first_error
+            .unwrap_or_else(|| { format!("no candidate answered within {} ms", PROBE_DEADLINE.as_millis()) })
     ))
 }
 

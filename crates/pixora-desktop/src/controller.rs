@@ -3130,6 +3130,10 @@ impl DesktopApp {
         let active = self.active_doc_id();
         let blocked = self.edit_blocked_reason(active.as_deref());
         let has_doc = active.is_some();
+        let has_selection = self
+            .state
+            .active_tab()
+            .is_some_and(|tab| b_at(&tab.selection, "selection.non_empty").unwrap_or(false));
         let can_undo = self.can_undo();
         let can_redo = self.can_redo();
         let can_takeover = self
@@ -3214,8 +3218,8 @@ impl DesktopApp {
                 "selection.delete_content",
                 "action.delete_selection",
                 Some("Delete"),
-                has_doc && blocked.is_none(),
-                blocked,
+                has_doc && blocked.is_none() && has_selection,
+                blocked.or(Some("NO_SELECTION")),
             ),
             ("ai.takeover", "action.takeover", None, can_takeover, None),
             ("ai.stop_task", "action.stop_task", None, has_tasks, None),
@@ -3355,6 +3359,16 @@ impl DesktopApp {
             }
             "selection.delete_content" => {
                 let doc_id = self.require_editable_doc()?;
+                let has_selection = self
+                    .state
+                    .find_tab(&doc_id)
+                    .is_some_and(|tab| b_at(&tab.selection, "selection.non_empty").unwrap_or(false));
+                if !has_selection {
+                    return Ok(json_obj(vec![
+                        ("no_change", true.into()),
+                        ("handled", false.into()),
+                    ]));
+                }
                 self.delete_selection_content(&doc_id, true)
             }
             "ai.takeover" => {
@@ -3459,27 +3473,24 @@ impl DesktopApp {
             return Ok(json_obj(vec![("handled", false.into())]));
         };
         let catalog = self.command_catalog();
-        let enabled = catalog
-            .as_array()
-            .and_then(|commands| {
-                commands.iter().find(|command| {
-                    command.get("id").and_then(JsonValue::as_str) == Some(command_id.as_str())
-                })
-            })
+        let entry = catalog.as_array().and_then(|commands| {
+            commands
+                .iter()
+                .find(|command| command.get("id").and_then(JsonValue::as_str) == Some(command_id.as_str()))
+        });
+        let enabled = entry
             .and_then(|command| command.get("enabled").and_then(JsonValue::as_bool))
             .unwrap_or(true);
         if !enabled {
             // Keyboard shortcut on disabled command surfaces the localized blocker.
-            let reason = catalog
-                .as_array()
-                .and_then(|commands| {
-                    commands.iter().find(|command| {
-                        command.get("id").and_then(JsonValue::as_str) == Some(command_id.as_str())
-                    })
-                })
+            let reason = entry
                 .and_then(|command| command.get("reason"))
                 .and_then(JsonValue::as_str)
                 .unwrap_or("WRITE_LEASE_HELD");
+            if command_id == "selection.delete_content" && reason == "NO_SELECTION" {
+                // Delete/Backspace with nothing selected is a quiet no-op, not an error toast.
+                return Ok(json_obj(vec![("handled", false.into())]));
+            }
             return Err(self.fail(UiError::new(reason, "Command is not available")));
         }
         let result = self.execute_command(&command_id, &JsonValue::empty_object())?;

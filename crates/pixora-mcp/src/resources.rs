@@ -431,7 +431,6 @@ impl McpServer {
     }
 
     fn build_resource_list(&mut self, meta: &MetaInfo) -> Result<Vec<JsonValue>, ApiFailure> {
-        let workspace = self.api_data("get_workspace_state", JsonValue::empty_object(), meta)?;
         let mut entries = Vec::new();
         entries.push(resource_entry(
             "pixora://workspace/documents".into(),
@@ -442,76 +441,93 @@ impl McpServer {
             0.3,
             None,
         ));
-        let mut active_document: Option<String> = workspace
-            .get("active_document_id")
-            .and_then(JsonValue::as_str)
-            .map(str::to_string);
-        if let Some(documents) = workspace.get("documents").and_then(JsonValue::as_array) {
-            for document in documents {
-                let Some(doc_id) = document.get("document_id").and_then(JsonValue::as_str) else {
-                    continue;
-                };
-                for (uri, name, title, mime, priority) in document_resource_specs(doc_id) {
+        // A disconnected attached Desktop must not make resources/list fail:
+        // OpenCode/OpenChamber list resources during tool/session setup and log
+        // transport errors for failed/slow resource requests. Return the static
+        // workspace resource and let resources/read report ATTACHED_UNAVAILABLE.
+        let workspace = match self.api_data("get_workspace_state", JsonValue::empty_object(), meta) {
+            Ok(workspace) => Some(workspace),
+            Err(failure) if failure.code == "ATTACHED_UNAVAILABLE" => None,
+            Err(failure) => return Err(failure),
+        };
+        if let Some(workspace) = &workspace {
+            let mut active_document: Option<String> = workspace
+                .get("active_document_id")
+                .and_then(JsonValue::as_str)
+                .map(str::to_string);
+            if let Some(documents) = workspace.get("documents").and_then(JsonValue::as_array) {
+                for document in documents {
+                    let Some(doc_id) = document.get("document_id").and_then(JsonValue::as_str) else {
+                        continue;
+                    };
+                    for (uri, name, title, mime, priority) in document_resource_specs(doc_id) {
+                        entries.push(resource_entry(
+                            uri,
+                            name,
+                            title,
+                            "Read-only committed resource of an open Pixora document.",
+                            mime,
+                            priority,
+                            None,
+                        ));
+                    }
+                    if active_document.is_none() {
+                        active_document = Some(doc_id.to_string());
+                    }
+                }
+            }
+            if active_document.is_some() {
+                for (uri, name, title, mime, priority) in alias_resource_specs() {
                     entries.push(resource_entry(
                         uri,
                         name,
                         title,
-                        "Read-only committed resource of an open Pixora document.",
+                        "Alias for the principal's active document (resolved in content.uri).",
                         mime,
                         priority,
                         None,
                     ));
                 }
-                if active_document.is_none() {
-                    active_document = Some(doc_id.to_string());
-                }
-            }
-        }
-        if active_document.is_some() {
-            for (uri, name, title, mime, priority) in alias_resource_specs() {
-                entries.push(resource_entry(
-                    uri,
-                    name,
-                    title,
-                    "Alias for the principal's active document (resolved in content.uri).",
-                    mime,
-                    priority,
-                    None,
-                ));
             }
         }
         let limit = self.config.policy.limits.max_page_size.clamp(1, 200) as i64;
-        let artifacts = self.api_data(
+        let artifacts = match self.api_data(
             "list_artifacts",
             JsonValue::object([("limit", limit.into())]),
             meta,
-        )?;
-        if let Some(items) = artifacts.get("artifacts").and_then(JsonValue::as_array) {
-            for artifact in items {
-                let Some(artifact_id) = artifact.get("artifact_id").and_then(JsonValue::as_str) else {
-                    continue;
-                };
-                let media_type = artifact
-                    .get("media_type")
-                    .and_then(JsonValue::as_str)
-                    .unwrap_or("application/octet-stream");
-                let title = artifact
-                    .get("label")
-                    .and_then(JsonValue::as_str)
-                    .unwrap_or("Stored artifact");
-                let bytes = artifact
-                    .get("bytes")
-                    .and_then(JsonValue::as_i64)
-                    .and_then(|b| u64::try_from(b).ok());
-                entries.push(resource_entry(
-                    format!("pixora://artifacts/{artifact_id}"),
-                    "artifact",
-                    title,
-                    "Stored preview/export artifact (TTL limited).",
-                    media_type,
-                    0.3,
-                    bytes,
-                ));
+        ) {
+            Ok(artifacts) => Some(artifacts),
+            Err(failure) if failure.code == "ATTACHED_UNAVAILABLE" => None,
+            Err(failure) => return Err(failure),
+        };
+        if let Some(artifacts) = &artifacts {
+            if let Some(items) = artifacts.get("artifacts").and_then(JsonValue::as_array) {
+                for artifact in items {
+                    let Some(artifact_id) = artifact.get("artifact_id").and_then(JsonValue::as_str) else {
+                        continue;
+                    };
+                    let media_type = artifact
+                        .get("media_type")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("application/octet-stream");
+                    let title = artifact
+                        .get("label")
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("Stored artifact");
+                    let bytes = artifact
+                        .get("bytes")
+                        .and_then(JsonValue::as_i64)
+                        .and_then(|b| u64::try_from(b).ok());
+                    entries.push(resource_entry(
+                        format!("pixora://artifacts/{artifact_id}"),
+                        "artifact",
+                        title,
+                        "Stored preview/export artifact (TTL limited).",
+                        media_type,
+                        0.3,
+                        bytes,
+                    ));
+                }
             }
         }
         Ok(entries)
@@ -559,7 +575,11 @@ impl McpServer {
         } else {
             0
         };
-        let page_size = self.config.resource_page_size.clamp(1, 200);
+        let page_size = if self.is_legacy() {
+            entries.len().max(1)
+        } else {
+            self.config.resource_page_size.clamp(1, 200)
+        };
         let end = offset.saturating_add(page_size).min(entries.len());
         let page = entries[offset..end].to_vec();
         let mut result = JsonValue::object([

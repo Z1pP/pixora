@@ -14,7 +14,7 @@
 |---|---|
 | `pixora-desktop` (`pixora-desktop.exe` на Windows) | Desktop UI: in-process `PixoraApp` + loopback web-shell + attached AppHost RPC + crash-recovery journal (+ `--app-window`, P10-01) |
 | `pixora-desktop-native` (`pixora-desktop-native.exe` на Windows) | P10-02: нативное окно ОС с системным WebView (WebView2/WKWebView/WebKitGTK) поверх `pixora-desktop` (крейт `pixora-adapter-native`, `wry` + `tao`) |
-| `pixora-mcp` (`pixora-mcp.exe` на Windows) | MCP-адаптер (протокол `2026-07-28`, 59 инструментов): stdio/HTTP headless или attached к Desktop |
+| `pixora-mcp` (`pixora-mcp.exe` на Windows) | MCP-адаптер (протокол `2026-07-28`, 63 инструмента): stdio/HTTP headless или attached к Desktop |
 | `README.md` | обзор проекта и быстрый старт |
 | `P8_USER_GUIDE.md` | краткое руководство пользователя Desktop UI (актуально для 1.0 / P10, см. §5) |
 | `P9_RELEASE_GUIDE.md` | этот документ |
@@ -109,7 +109,7 @@ Pixora Desktop MCP attach: pixora-mcp --attach desktop-<pid>-<8hex>
 
 ## 3. Подключение MCP (`pixora-mcp`)
 
-Поддерживаются три режима. Во всех режимах протокол — MCP `2026-07-28`, каталог 59 инструментов, профили `viewer` (14 read-only), `artist` (59), `exporter` (19 read+export), флаг `--read-only` сужает профиль до read-only; `lease:revoke` агенту не выдаётся.
+Поддерживаются три режима. Во всех режимах каталог 63 инструментов, профили `viewer` (14 read-only), `artist` (63), `exporter` (19 read+export), флаг `--read-only` сужает профиль до read-only; `lease:revoke` агенту не выдаётся. Сервер поддерживает два MCP-рукопожатия: современный `2026-07-28` (`server/discover`, `_meta` с `protocolVersion` в каждом запросе) и классический `initialize` (ревизии `2025-11-25`…`2024-10-07`, запросы без `_meta`) — стандартные клиенты вроде OpenCode/OpenChamber по умолчанию используют `initialize` и подключаются автоматически без дополнительных флагов. В legacy-режиме ответы имеют классическую форму (без `resultType`/`ttlMs`/`cacheScope`), `tools/list`/`resources/list` возвращают полный каталог одной страницей, `notifications/progress` не отправляются (OpenCode диспетчеризует их асинхронно и логирует `unknown token` после финального ответа), а деструктивные инструменты вместо MRTR `input_required` сначала возвращают `NEEDS_CONFIRMATION` и выполняются после явного `confirm=true`. Если Desktop недоступен, `resources/list` не падает, а возвращает статический ресурс `pixora://workspace/documents` (ошибка `ATTACHED_UNAVAILABLE` будет при `resources/read`).
 
 ### 3.1. Headless stdio (встроенный in-memory AppHost)
 
@@ -118,7 +118,8 @@ Pixora Desktop MCP attach: pixora-mcp --attach desktop-<pid>-<8hex>
 ```
 
 - Каждый запрос/ответ — одна строка JSON-RPC 2.0 (stdout — только протокол, структурированные JSON-логи — в stderr, по умолчанию уровень `info`).
-- `server/discover` можно отправлять без `_meta`; остальные запросы — с `params._meta["io.modelcontextprotocol/protocolVersion"] = "2026-07-28"` (и при необходимости `clientInfo`, `clientCapabilities`, `progressToken`).
+- `server/discover` можно отправлять без `_meta`; остальные modern-запросы — с `params._meta["io.modelcontextprotocol/protocolVersion"] = "2026-07-28"` (и при необходимости `clientInfo`, `clientCapabilities`, `progressToken`).
+- Стандартные MCP-клиенты (OpenCode/OpenChamber, Claude Desktop и др.) подключаются через `initialize` (`protocolVersion` до `2025-11-25`): запросы без `_meta`, `tools/list` возвращает все 63 инструмента одной страницей с классическими полями результата (без `resultType`/`ttlMs`/`cacheScope`), `resources/*` и `prompts/*` используют классический формат. В legacy-режиме destructive-инструменты требуют явного `confirm=true` (без него возвращается `NEEDS_CONFIRMATION` с подсказкой); MRTR `input_required` используется только modern-клиентами `2026-07-28`; `notifications/progress` в legacy-режиме не отправляются. Флаг `--legacy-compat` не требуется.
 - `--workspace <dir>` настраивает writable workspace root для файловых операций; без флага файловые операции без root недоступны.
 - EOF на stdin → штатное завершение (exit 0).
 
@@ -144,7 +145,7 @@ $env:PIXORA_MCP_TOKEN = "0123456789abcdef0123456789abcdef0123456789"   # ≥32 �
 .\pixora-mcp.exe --attach C:\Users\<user>\AppData\Local\Temp\pixora-desktop\instances\desktop-12345-a1b2c3d4.json
 ```
 
-- `--attach <ref>` (алиас `--instance <ref>`): `auto`/`latest` — новейший доступный опубликованный экземпляр Desktop (недоступные/устаревшие discovery-файлы пропускаются; кандидаты опрашиваются параллельно с коротким loopback-таймаутом), instance id (ищется в каталоге discovery-файлов), путь к discovery JSON.
+- `--attach <ref>` (алиас `--instance <ref>`): `auto`/`latest` — новейший доступный опубликованный экземпляр Desktop (недоступные/устаревшие discovery-файлы пропускаются; кандидаты опрашиваются параллельно с коротким loopback-таймаутом; вызов возвращается по первому успешному handshake, общий дедлайн опроса 1.5 с — зависший stale-порт не блокирует MCP-запрос), instance id (ищется в каталоге discovery-файлов), путь к discovery JSON.
 - **Ленивое подключение и автопереподключение:** `--attach` больше не завершает процесс `pixora-mcp`, если Desktop ещё не запущен или уже перезапустился. Сервер стартует (в `server_started` `attached=true`, `attach_reference`, `attached_connected`), `server/discover`/`tools/list` работают, а вызов инструмента при недоступном Desktop возвращает структурированную ошибку `ATTACHED_UNAVAILABLE` (`retryable=true`, `details.reason="desktop_unavailable"`, `details.hint`, `details.discovery_dir`, `details.attach_reference`). Как только Desktop появляется (или перезапускается с новым instance id/портом/токеном), следующий же вызов инструмента в режиме `--attach auto` сам находит и подключает новый экземпляр; `--attach <path>` перечитывает свой discovery-файл, явный instance id не подменяется другим экземпляром.
 - **Обрыв во время вызова:** если соединение с Desktop потеряно уже после отправки операции, вызов возвращает `ATTACHED_UNAVAILABLE` (`retryable=true`, `details.reason="connection_lost"`) с предупреждением, что операция могла выполниться или нет; следующий вызов переподключается автоматически. После перезапуска Desktop открытые документы/транзакции предыдущего процесса теряются (общее состояние живёт в Desktop); сохранённые файлы открываются заново через `open_document`/`get_workspace_state`.
 - В attached-режиме MCP не создаёт собственный `PixoraApp`: все вызовы инструментов (`create_document`, `begin_transaction`, `draw_pixel`, `commit_transaction`, `save_document`, …) уходят в общий `PixoraApp` Desktop. UI и агент видят одни и те же документы, lease, события, staged preview, takeover и задачи; `save_document` пишет в workspace root, настроенный в Desktop.
@@ -153,6 +154,37 @@ $env:PIXORA_MCP_TOKEN = "0123456789abcdef0123456789abcdef0123456789"   # ≥32 �
 - RPC слушает только loopback (`127.0.0.1:<ephemeral>`), сравнивает токен constant-time, принимает только principal вида `mcp` (spoofing `ui`/`system` → `PERMISSION_DENIED`, соединение закрывается) и всегда отклоняет scope `lease:revoke`.
 - При обрыве соединения/остановке Desktop вызовы возвращают API-ошибку `ATTACHED_UNAVAILABLE` (`retryable=true`) вместо падения процесса; в режиме `--attach auto` клиент автоматически переподключается на следующем вызове (в том числе к перезапущенному Desktop). Состояние (документы, транзакции, idempotency) живёт в Desktop, поэтому перезапуск процесса `pixora-mcp` между `begin_transaction` и `commit_transaction` не теряет транзакцию — достаточно снова подключиться (`--attach auto`).
 - Чтобы отключить attached RPC на стороне Desktop, запустите `pixora-desktop --no-mcp-attach`.
+
+### 3.4. OpenCode / OpenChamber
+
+Пример `~/.config/opencode/opencode.json`:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "pixora": {
+        "type": "local",
+        "command": [
+          "C:\\Users\\<user>\\.local\\bin\\pixora-mcp\\pixora-mcp.exe",
+          "--transport=stdio",
+          "--attach=auto",
+          "--profile=artist",
+          "--log-level=warn"
+        ],
+        "timeout": 120000,
+        "disabled": false
+      }
+    }
+  }
+}
+```
+
+- `"timeout": 120000` поднимает клиентский лимит OpenCode на MCP-запрос (по умолчанию 5000 мс): тяжёлые `apply_operations`, `get_document_preview` и `export_*` не обрываются по таймауту. Без него агент может получить таймаут и уйти в локальную генерацию.
+- OpenCode/OpenChamber используют legacy `initialize`; успешное подключение видно в `~/.local/share/opencode/log/opencode.log` как `mcp connected server=pixora tools=59`. Ошибок `mcp transport error`/`failed to list MCP resources` быть не должно: legacy-ответы не сопровождаются progress-уведомлениями, а `resources/list` терпим к недоступному Desktop.
+- Если Desktop не запущен, `pixora-mcp --attach auto` остаётся живым и возвращает `ATTACHED_UNAVAILABLE`; агент должен запустить `pixora-desktop-native.exe --workspace <workspace-root> --port 0` в фоне (или попросить пользователя открыть Pixora Desktop) и повторить тот же вызов.
+- Чтобы агент авторил спрайты именно через Pixora, добавьте в глобальный `~/.config/opencode/AGENTS.md` или `AGENTS.md` проекта правило: рисовать пиксель-арт только инструментами `pixora` MCP (`tools.pixora.*`), не писать Python/Pillow/SVG/ImageMagick-генераторы и не воспроизводить локально отрендеренные пиксели в Pixora; батчить правки через `apply_operations` (до 2000 операций за план, лимит 120 mutations/мин); при `ATTACHED_UNAVAILABLE` запускать/открывать Desktop и повторять вызов, а не откатываться на Python. MCP `instructions` и промпты `create_pixel_art_character`/`create_game_asset`/`animate_character` содержат те же требования.
+- **Post-1.0 расширения каталога (63 инструмента):** `draw_pixels` (пакет `pixels`/`runs`, до 65536 записей, одна правка cel и один `PixelContentDelta`), `import_image` (PNG из workspace root в существующий слой/кадр, `mode=replace|overlay`; JPEG/WebP/GIF предварительно конвертируются в PNG), `outline_region` (точная внешняя обводка существующего cel толщиной 1..8 px, `connectivity=4|8`, без перезаписи существующих пикселей), `transform_region` (перенос/копирование/отражение/поворот на 0/90/180/270° прямоугольного участка внутри или между слоями/кадрами, `erase_source` для истинного переноса), а также доступные в `apply_operations` операции `flip_layer`, `flip_frame`, `rotate_layer`, `rotate_frame`, `replace_color`, `copy_region`, `duplicate_layer`. Повторные пиксельные правки одного cel внутри одной транзакции схлопываются в одну `PixelSession`, поэтому staging-байты считаются по актуальному буферу, а не суммируются с каждой draw-операцией. Новые инструменты и операции входят в `tools/list`/`apply_operations` и покрыты parity/тестами.
 
 Типовой сценарий совместной работы:
 
@@ -193,7 +225,7 @@ $env:PIXORA_MCP_TOKEN = "0123456789abcdef0123456789abcdef0123456789"   # ≥32 �
 |---|---|
 | Формат `.pixora` | Без изменений (`documentFormat 1`, stored-DEFLATE-блоки, CRC32C, TOC/footer). Файлы, сохранённые P8, открываются P9 и наоборот. |
 | Application API | Контракт и `api_version: "1.0"` без ломающих изменений. Добавлены операции `recovery_list`, `recovery_restore`, `recovery_discard` (перечислены в `get_capabilities.operations`); прочие операции/ошибки не менялись. `HistoryEngine::mark_unsaved()` — новое публичное API ядра для восстановленных документов. |
-| MCP | Протокол `2026-07-28`, каталог 59 инструментов, схемы и docs-as-code не менялись. `server/discover`/`tools/*` идентичны P8. |
+| MCP | Протокол `2026-07-28`, каталог 63 инструментов; схемы и docs-as-code синхронизированы с `14_MCP_TOOLS_SPECIFICATION.md`. `server/discover`/`tools/*` совместимы с P8. |
 | CLI `pixora-mcp` | `--attach <instance-id\|auto\|discovery.json>` и `--instance <...>` теперь валидный режим (ранее безусловная ошибка). Комбинации `--attach` с `--headless` или `--workspace` отклоняются. В `server_started` в attached-режиме добавляются поля `attached=true`, `instance_id`. Остальные флаги без изменений. |
 | CLI `pixora-desktop` | Добавлены `--no-mcp-attach` и `--recovery-dir`. Attached RPC и recovery journal включены по умолчанию; в stdout добавляется вторая строка с командой attach. |
 | Файлы/каталоги в temp | Появляются `<temp>/pixora-desktop/instances/*.json` (удаляются при штатном выходе) и `<temp>/pixora-desktop/recovery/*.{pixora,json}` (персистентно, пока документ не сохранён/закрыт/удалён). |
@@ -209,6 +241,6 @@ $env:PIXORA_MCP_TOKEN = "0123456789abcdef0123456789abcdef0123456789"   # ≥32 �
 - **Attached RPC:** реализован как loopback TCP JSON-lines + discovery-файл с per-run токеном (не named pipe/UDS); токен хранится в пользовательском temp-каталоге; при аварийном завершении Desktop stale discovery-файл остаётся, но `auto` его пропускает. Централизованного rate limit между несколькими attached-клиентами нет: действуют per-instance лимиты адаптера и API-политика.
 - **Recovery journal:** один последний снимок на документ, без WAL/поколений и без троттлинга; одновременная работа нескольких AppHost с одним journal-каталогом не поддерживается.
 - **Форматы/производительность:** `.pixora`/PNG используют stored-DEFLATE-блоки (реальный LZ77/fixed-Huffman кодер не реализован — файлы крупнее, оптимизация размера post-1.0); PNG без 16-bit и Adam7; GIF только экспорт; `compose_viewport` и PNG-кодирование — CPU (в debug-профиле десятки мс на кадр).
-- **MCP-ограничения P7 (сохраняются):** legacy-слой `2025-11-25` выключен (`--legacy-compat 2025-11-25` → ошибка); Streamable HTTP — request-scoped SSE, однопоточный (без долгоживущих SSE-потоков и параллельных соединений); фоновые Tasks для `open_document`/`save_document`/`export_*` не создаются (только `apply_operations(background=true)`); условные подтверждения проверяются по аргументам; rate limiter локальный для экземпляра адаптера.
+- **MCP-ограничения P7 (сохраняются):** modern-функции `2026-07-28` (MRTR `input_required`, `subscriptions/listen`, Tasks extension) доступны только в режиме `server/discover`; классический `initialize` (до `2025-11-25`, используется OpenCode/OpenChamber по умолчанию) поддерживается с классическими формами ответов и fallback `confirm=true` для деструктивных операций; флаг `--legacy-compat 2025-11-25` не нужен и возвращает поясняющую ошибку (рукопожатие выбирается автоматически). Streamable HTTP — request-scoped SSE, однопоточный (без долгоживущих SSE-потоков и параллельных соединений); фоновые Tasks для `open_document`/`save_document`/`export_*` не создаются (только `apply_operations(background=true)`); условные подтверждения проверяются по аргументам; rate limiter локальный для экземпляра адаптера.
 - **Файловый слой/документы (P6, сохраняется):** документы/история/артефакты/аудит in-memory между перезапусками (переносится только сохранённый `.pixora`-файл и recovery journal); импорт/экспорт синхронные; ASE tilemap-слои не рендерятся/не экспортируются без `skip_unsupported_layers`; `export_png(indexed)` при неточном композите → `UNSUPPORTED_COLOR_MODE`.
 - Полный список отклонений и их обоснование — в [`P9_CORE_REPORT.md`](P9_CORE_REPORT.md) §5 и [`IADR-0010`](adr/IADR-0010-p9-integration-hardening-release.md) §3.
