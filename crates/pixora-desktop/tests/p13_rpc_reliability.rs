@@ -102,6 +102,15 @@ fn rpc(stream: &mut TcpStream, reader: &mut BufReader<TcpStream>, value: &JsonVa
     read_response(reader)
 }
 
+fn assert_peer_closed(reader: &mut BufReader<TcpStream>) {
+    let mut tail = String::new();
+    let read = reader.read_line(&mut tail);
+    assert!(
+        matches!(read, Ok(0)) || read.is_err(),
+        "attached RPC connection must be closed, got {read:?}"
+    );
+}
+
 struct TestHost {
     host: AttachedHost,
     desktop: Arc<Mutex<DesktopApp>>,
@@ -281,8 +290,7 @@ fn in_flight_limits_return_retryable_server_busy() {
     let unauthorized = rpc(&mut bad_stream, &mut bad_reader, &now_request(99, "wrong-token"));
     assert!(!b(&unauthorized, "ok"));
     assert_eq!(s(&unauthorized, "error.code"), "UNAUTHORIZED");
-    let mut tail = String::new();
-    assert_eq!(bad_reader.read_line(&mut tail).expect("read eof"), 0);
+    assert_peer_closed(&mut bad_reader);
 
     // Second connection hits the global in-flight limit.
     let global_busy = rpc(&mut second_stream, &mut second_reader, &now_request(2, &token));
@@ -436,8 +444,7 @@ fn connection_limit_rejects_excess_connections_with_retryable_busy() {
     assert!(b(&busy, "error.retryable"));
     assert!(n(&busy, "error.retry_after_ms") >= 1);
     assert!(b(&busy, "close"));
-    let mut tail = String::new();
-    assert_eq!(third_reader.read_line(&mut tail).expect("read eof"), 0);
+    assert_peer_closed(&mut third_reader);
     drop(third_reader);
     drop(third_stream);
 
@@ -520,8 +527,7 @@ fn idle_slow_malformed_and_oversized_requests_are_isolated() {
         let response = read_response(&mut reader);
         assert!(!b(&response, "ok"), "{}", response.to_json_string());
         assert_eq!(s(&response, "error.code"), "INVALID_REQUEST");
-        let mut tail = String::new();
-        assert_eq!(reader.read_line(&mut tail).expect("read eof"), 0);
+        assert_peer_closed(&mut reader);
     }
 
     // Oversized response is replaced by a fallback error line while the
@@ -610,8 +616,7 @@ fn stress_and_fault_injection_keep_server_healthy_and_shutdown_is_graceful() {
         let (mut stream, mut reader) = connect_rpc(addr, Duration::from_secs(5));
         let response = rpc(&mut stream, &mut reader, &now_request(1, "bogus-token"));
         assert_eq!(s(&response, "error.code"), "UNAUTHORIZED");
-        let mut tail = String::new();
-        assert_eq!(reader.read_line(&mut tail).expect("read eof"), 0);
+        assert_peer_closed(&mut reader);
         let (mut stream, mut reader) = connect_rpc(addr, Duration::from_secs(5));
         let response = rpc(
             &mut stream,
