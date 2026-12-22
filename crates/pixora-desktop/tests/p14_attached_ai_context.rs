@@ -211,6 +211,37 @@ fn attached_ai_context_and_visual_operations_capture_and_finish_under_lock() {
     assert_eq!(n(&historical, "result.data.revision"), revision);
     assert_eq!(s(&historical, "result.data.state_hash"), hash);
 
+    let planned = execute(
+        &mut stream,
+        &mut reader,
+        20,
+        &token,
+        "plan_operations",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            (
+                "operations",
+                JsonValue::array([obj(vec![
+                    ("op", "draw_pixel".into()),
+                    (
+                        "params",
+                        obj(vec![
+                            ("layer_id", layer.clone().into()),
+                            ("frame_id", frame.clone().into()),
+                            ("x", 3.into()),
+                            ("y", 3.into()),
+                            ("color", obj(vec![("hex", "#00FF00FF".into())])),
+                        ]),
+                    ),
+                ])]),
+            ),
+            ("include_preview", false.into()),
+        ]),
+    );
+    assert!(b(&planned, "result.ok"), "{}", planned.to_json_string());
+    assert!(b(&planned, "result.data.valid"));
+    assert_eq!(s(&planned, "result.data.plan_version"), "1.0");
+
     // Audit records are written by Phase C for the two-phase operations.
     {
         let guard = desktop.lock().expect("desktop lock");
@@ -227,6 +258,7 @@ fn attached_ai_context_and_visual_operations_capture_and_finish_under_lock() {
             "inspect_region",
             "get_image_diff",
             "get_document_preview",
+            "plan_operations",
         ] {
             assert!(
                 operations.contains(&expected),

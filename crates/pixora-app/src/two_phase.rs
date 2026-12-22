@@ -15,6 +15,7 @@ use crate::context::visual::{
 };
 use crate::events::EventCategory;
 use crate::operations::operation_spec;
+use crate::planner::{build_plan, prepare_plan, PreparedPlan};
 use crate::preview::{build_preview, prepare_preview, PreparedPreview};
 use crate::support::sha256_hex;
 use crate::types::CallOptions;
@@ -26,6 +27,7 @@ pub const TWO_PHASE_OPERATIONS: &[&str] = &[
     "get_image_diff",
     "inspect_region",
     "get_document_preview",
+    "plan_operations",
 ];
 
 /// Returns `true` when `operation` uses the two-phase execution contract.
@@ -82,6 +84,7 @@ enum PreparedTask {
     ImageDiff(Box<PreparedImageDiff>),
     InspectRegion(Box<PreparedInspectRegion>),
     Preview(Box<PreparedPreview>),
+    Plan(Box<PreparedPlan>),
 }
 
 #[derive(Clone)]
@@ -135,6 +138,7 @@ impl PreparedOperation {
             PreparedTask::ImageDiff(capture) => build_image_diff(capture),
             PreparedTask::InspectRegion(capture) => build_inspect_region(capture),
             PreparedTask::Preview(capture) => build_preview(capture),
+            PreparedTask::Plan(capture) => build_plan(capture),
         };
         PreparedOutcome { result }
     }
@@ -237,6 +241,9 @@ impl PixoraApp {
                 .map(|p| PreparedTask::InspectRegion(Box::new(p))),
             "get_document_preview" => {
                 prepare_preview(self, &params, options).map(|p| PreparedTask::Preview(Box::new(p)))
+            }
+            "plan_operations" => {
+                prepare_plan(self, &params, options).map(|p| PreparedTask::Plan(Box::new(p)))
             }
             _ => unreachable!("checked by is_two_phase_operation"),
         };

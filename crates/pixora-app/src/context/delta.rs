@@ -876,6 +876,104 @@ fn resync_response(
     data
 }
 
+/// Compact structural impact summary between two documents (used by the
+/// Stage 5 operation planner). Keeps aggregate counts and changed sections
+/// without exposing dry-run generated IDs.
+pub(crate) fn summarize_difference(a: &Document, b: &Document, max_entry_changes: usize) -> JsonValue {
+    let layers = diff_layers(a, b);
+    let frames = diff_frames(a, b);
+    let tags = diff_tags(a, b);
+    let (palettes, active_palette_change) = diff_palettes(a, b, max_entry_changes);
+    let (cels, pixel_changes) = diff_cels(a, b);
+    let document_fields = diff_document_fields(a, b);
+    let canvas = diff_canvas(a, b);
+    let document_changed = document_fields.as_object().is_some_and(|o| !o.is_empty());
+    let canvas_changed = canvas
+        .get("changed")
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(false);
+    let selection_changed = selection_changed(&a.selection, &b.selection);
+    let changed = document_changed
+        || canvas_changed
+        || selection_changed
+        || layers.total() > 0
+        || frames.total() > 0
+        || tags.total() > 0
+        || palettes.total() > 0
+        || active_palette_change.is_some()
+        || cels.total() > 0;
+    let mut sections: BTreeSet<ContextSection> = BTreeSet::new();
+    if document_changed || canvas_changed {
+        sections.insert(ContextSection::Document);
+    }
+    if canvas_changed || frames.total() > 0 || tags.total() > 0 {
+        sections.insert(ContextSection::Animation);
+    }
+    if layers.total() > 0 || canvas_changed {
+        sections.insert(ContextSection::Layers);
+    }
+    if frames.total() > 0 || canvas_changed {
+        sections.insert(ContextSection::Frames);
+    }
+    if tags.total() > 0 || frames.total() > 0 {
+        sections.insert(ContextSection::Tags);
+    }
+    if palettes.total() > 0 || active_palette_change.is_some() || canvas_changed {
+        sections.insert(ContextSection::Palette);
+    }
+    if selection_changed {
+        sections.insert(ContextSection::Selection);
+    }
+    if cels.total() > 0 || layers.total() > 0 || frames.total() > 0 || canvas_changed {
+        sections.insert(ContextSection::Cels);
+    }
+    if changed {
+        sections.insert(ContextSection::Analysis);
+    }
+    let pixel_changed = pixel_changes
+        .get("changed")
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(false);
+    let layer_count = pixel_changes
+        .get("layer_ids")
+        .and_then(JsonValue::as_array)
+        .map_or(0, |items| items.len());
+    let frame_count = pixel_changes
+        .get("frame_ids")
+        .and_then(JsonValue::as_array)
+        .map_or(0, |items| items.len());
+    let tri_counts =
+        |tri: &Tri| -> JsonValue { counts_entry([tri.added.len(), tri.removed.len(), tri.modified.len()]) };
+    JsonValue::object([
+        ("changed", changed.into()),
+        ("document_changed", document_changed.into()),
+        ("canvas_changed", canvas_changed.into()),
+        ("selection_changed", selection_changed.into()),
+        (
+            "changed_sections",
+            JsonValue::array(sections.iter().map(|s| JsonValue::String(s.as_str().to_string()))),
+        ),
+        (
+            "counts",
+            JsonValue::object([
+                ("layers", tri_counts(&layers)),
+                ("frames", tri_counts(&frames)),
+                ("tags", tri_counts(&tags)),
+                ("palettes", tri_counts(&palettes)),
+                ("cels", tri_counts(&cels)),
+            ]),
+        ),
+        (
+            "pixel_changes",
+            JsonValue::object([
+                ("changed", pixel_changed.into()),
+                ("layer_count", layer_count.into()),
+                ("frame_count", frame_count.into()),
+            ]),
+        ),
+    ])
+}
+
 /// Phase B: evaluates epoch/window/hash checks and builds the structural delta.
 pub(crate) fn build_changes(capture: &PreparedChanges) -> CoreResult<JsonValue> {
     let target_revision = capture.document.revision();

@@ -666,6 +666,26 @@ fn all_63_tools_match_direct_application_api() {
     );
 
     sc.call_ok(
+        "plan_operations",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            (
+                "operations",
+                JsonValue::array([obj(vec![
+                    ("op", "rename_layer".into()),
+                    (
+                        "params",
+                        obj(vec![
+                            ("layer_id", base.clone().into()),
+                            ("name", "Planned Base".into()),
+                        ]),
+                    ),
+                ])]),
+            ),
+            ("include_preview", false.into()),
+        ]),
+    );
+    sc.call_ok(
         "export_png",
         obj(vec![
             ("document_id", doc.clone().into()),
@@ -881,5 +901,5 @@ fn all_63_tools_match_direct_application_api() {
         missing.is_empty() && extra.is_empty(),
         "coverage mismatch: missing={missing:?} extra={extra:?}"
     );
-    assert_eq!(sc.covered.len(), 67);
+    assert_eq!(sc.covered.len(), 68);
 }

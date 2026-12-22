@@ -24,6 +24,8 @@
 | MCP Hardening Stage 1 | Attached RPC Security (post-1.0) | **Завершён** | [MCP_SECURITY_STAGE1_REPORT.md](MCP_SECURITY_STAGE1_REPORT.md) |
 | MCP Hardening Stage 2 | Unified Permission Registry & Audit (post-1.0) | **Завершён** | [MCP_SECURITY_STAGE2_REPORT.md](MCP_SECURITY_STAGE2_REPORT.md) |
 | MCP Hardening Stage 3 | Attached RPC Concurrency & Reliability (post-1.0) | **Завершён** | [MCP_SECURITY_STAGE3_REPORT.md](MCP_SECURITY_STAGE3_REPORT.md) |
+| MCP Hardening Stage 4 | AI Context API (facts/delta/visual context, revision ledger/epoch, two-phase) | **Завершён** | [AI_CONTEXT_API_STAGE4_REPORT.md](AI_CONTEXT_API_STAGE4_REPORT.md), [STAGE4_AI_CONTEXT_API_SPEC.md](STAGE4_AI_CONTEXT_API_SPEC.md) |
+| MCP Hardening Stage 5 | Operation Plan / commit planner (dry-run, impact/preview, guarded apply) | **Завершён** | [STAGE5_OPERATION_PLAN_REPORT.md](STAGE5_OPERATION_PLAN_REPORT.md), [STAGE5_OPERATION_PLAN_SPEC.md](STAGE5_OPERATION_PLAN_SPEC.md) |
 
 ---
 

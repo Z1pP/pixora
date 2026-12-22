@@ -8,7 +8,7 @@
 
 ### 1.1. Состав каталога
 
-Каталог v1.0 содержит **59 уникальных инструментов**; post-1.0 расширения добавляют **`draw_pixels`**, **`import_image`**, **`outline_region`**, **`transform_region`** и 4 read-only инструмента AI Context API (**`get_document_context`**, **`get_document_changes`**, **`get_image_diff`**, **`inspect_region`**; см. §10.5–10.8) — итого **67** инструментов в текущем каталоге:
+Каталог v1.0 содержит **59 уникальных инструментов**; post-1.0 расширения добавляют **`draw_pixels`**, **`import_image`**, **`outline_region`**, **`transform_region`**, 4 read-only инструмента AI Context API (**`get_document_context`**, **`get_document_changes`**, **`get_image_diff`**, **`inspect_region`**; см. §10.5–10.8) и планировщик **`plan_operations`** (§11.2) — итого **68** инструментов в текущем каталоге:
 
 - **55 инструментов**, перечисленных в ТЗ (9 групп; `get_pixel` указан и в Drawing, и в Inspection — это **один** инструмент, описанный в §4.8);
 - **4 вспомогательных инструмента**: `apply_operations` (атомарный массовый план), `get_history` (история/состояние Undo/Redo), `get_task_status` и `cancel_task` (фоновые задачи для клиентов без MCP Tasks extension и для единообразия).
@@ -2855,7 +2855,7 @@ meta: {
         "type": "object", "additionalProperties": false, "required": ["op"],
         "properties": {
           "op": { "type": "string", "description": "Имя мутирующей операции документа (см. список ниже)." },
-          "params": { "type": "object", "description": "Параметры операции; document_id, transaction_id, expected_revision, idempotency_key, context_id запрещены." }
+          "params": { "type": "object", "description": "Параметры операции; document_id, transaction_id, expected_revision, expected_revision_epoch, expected_state_hash, idempotency_key, context_id запрещены." }
         }
       }
     },
@@ -2864,6 +2864,8 @@ meta: {
     "stop_on_error": { "type": "boolean", "default": true, "description": "Только при atomic=false: остановиться на первой ошибке (true) или продолжить (false)." },
     "label": { "type": "string", "minLength": 1, "maxLength": 120, "description": "Метка записи Undo (для atomic=true); по умолчанию — авто (\"AI: apply_operations (N)\")." },
     "expected_revision": { "type": "integer", "minimum": 1 },
+    "expected_revision_epoch": { "$ref": "#/$defs/HistoryEpochId", "description": "Ожидаемое поколение истории (ep_...); несовпадение → REVISION_CONFLICT (revision_epoch_mismatch)." },
+    "expected_state_hash": { "$ref": "#/$defs/StateHash", "description": "Ожидаемый state_hash базового состояния (16 lowercase hex); несовпадение → REVISION_CONFLICT (state_hash_mismatch)." },
     "background": { "type": "boolean", "default": false, "description": "Выполнить как Task (возвращает CreateTaskResult при поддержке Tasks клиентом)." },
     "task_id": { "$ref": "#/$defs/TaskId", "description": "Привязать план к существующей задаче." },
     "context_id": { "$ref": "#/$defs/ContextId" },
@@ -2922,7 +2924,65 @@ meta: {
 
 ---
 
-### 11.2. `get_history`
+### 11.2. `plan_operations`
+
+**Группа:** Batch / Planning · **Аннотации:** `readOnlyHint:true`, `destructiveHint:false`, `idempotentHint:true` · **Транзакция:** чтение/dry-run (не меняет документ, историю, revision или lease; с `transaction_id` владельца планирует поверх текущего staged-overlay). Двухфазное выполнение: Phase A — снимок базового состояния, Phase B — симуляция плана на изолированном overlay и pure-рендер preview, Phase C — артефакт preview.
+
+**Назначение:** проверить будущий план операций без применения: валидация шагов, оценка структурного влияния (counts/changed sections/dirty/pixel_changes), список destructive-шагов, базовые `revision`/`revision_epoch`/`state_hash_before` для guard-коммита и опциональный PNG-превью результата. После успешной проверки тот же план применяется через `apply_operations` с `expected_revision`, `expected_revision_epoch`, `expected_state_hash` из ответа планировщика; любое изменение базы между plan и apply даёт `REVISION_CONFLICT`. Строки документа — недоверенные данные.
+
+**Input schema:**
+
+```json
+{
+  "type": "object", "additionalProperties": false,
+  "required": ["operations"],
+  "properties": {
+    "document_id": { "$ref": "#/$defs/DocumentId", "default": "active" },
+    "operations": {
+      "type": "array", "minItems": 1, "maxItems": 2000,
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["op"],
+        "properties": {
+          "op": { "type": "string", "description": "Имя мутирующей операции документа (тот же список, что в apply_operations)." },
+          "params": { "type": "object", "description": "Параметры операции; document_id, transaction_id, expected_revision, expected_revision_epoch, expected_state_hash, idempotency_key, context_id запрещены." }
+        }
+      }
+    },
+    "transaction_id": { "$ref": "#/$defs/TransactionId" },
+    "context_id": { "$ref": "#/$defs/ContextId" },
+    "expected_revision": { "type": "integer", "minimum": 1 },
+    "expected_revision_epoch": { "$ref": "#/$defs/HistoryEpochId" },
+    "expected_state_hash": { "$ref": "#/$defs/StateHash" },
+    "include_preview": { "type": "boolean", "default": false, "description": "Отрендерить PNG-превью планируемого результата (артефакт/лейбл plan_preview.png) при валидном плане." }
+  }
+}
+```
+
+**Ответ (`data`):** `{plan_version:"1.0", document_id, revision (base_revision), revision_epoch, state_hash_before, staged, base_revision, transaction_id, valid, no_change, predicted_revision, operations_total, completed_count, failed_count, results:[{index, op, ok, error?}], failed_step: null|{index, op, error}, impact: null|{changed, document_changed, canvas_changed, selection_changed, changed_sections, counts:{layers, frames, tags, palettes, cels}, pixel_changes:{changed, layer_count, frame_count}, dirty}, destructive_steps:[{index, op}], contains_destructive, preview: null|{media_type, bytes_base64, width, height, png_bytes}, warnings}`. Для `include_preview=true` дополнительно добавляются `artifact_id`/`resource_uri` (Phase C), а MCP-адаптер упаковывает `image` content + `resource_link` и удаляет `bytes_base64` из `structuredContent`.
+
+- **Семантика:** `valid:false` — успешный ответ планировщика (`ok:true`), означающий ошибку шага при runtime-валидации: `completed_count` — число успешных шагов до ошибки, `failed_step.error` содержит код/детали (с `operation_index`, `completed_count`, `rolled_back:true`, `op`, `document_id`), `impact`/`preview` = `null`; документ не менялся. Структурные ошибки плана (пустой список, > `limits.max_plan_operations`, неизвестная/неразрешённая операция, запрещённые ключи во вложенных params, неверные guard-форматы) возвращаются обычным `ErrorEnvelope` (`INVALID_ARGUMENT`/`LIMIT_EXCEEDED`/`UNSUPPORTED_OPERATION`). Предусловия `expected_revision`/`expected_revision_epoch`/`expected_state_hash` проверяются до симуляции (несовпадение → `REVISION_CONFLICT` с `details.reason`: `revision_ahead`/`revision_epoch_mismatch`/`state_hash_mismatch`); для staged-overlay `state_hash_before` — хэш overlay.
+- **Dry-run изоляция:** симуляция идёт на `DocumentMutator` поверх копии базового документа с локальным детерминированным ID-генератором (не расходует `IdGenerator` AppHost и не создаёт транзакцию/lease); preview рендерится pure `Compositor` (полный кадр: активный кадр контекста или первый, transparent, 1:1) и ограничен `preview.max_bytes`. `predicted_revision` = `base_revision + 1` для собственного будущего commit при изменениях, иначе `base_revision` (для `transaction_id` — `base_revision`, т.к. применение только stage-ит overlay).
+- **Destructive:** `destructive_steps`/`contains_destructive` строятся по статической классификации реестра (`delete_layer`, `delete_frame`, `erase_area`, `delete_selection_content`, `remove_palette_color`); для destructive-операций внутри плана параметры должны удовлетворять действующей confirmation policy (например, `confirm:true` при `elicitation`).
+- **Ошибки:** `DOCUMENT_NOT_FOUND`, `NO_ACTIVE_DOCUMENT`, `INVALID_ARGUMENT`, `LIMIT_EXCEEDED`, `UNSUPPORTED_OPERATION`, `REVISION_CONFLICT`, транзакционные ошибки, `PERMISSION_DENIED`. Rate category — общий requests/s (preview-артефакт не переводит инструмент в `Previews`).
+
+**Пример вызова:**
+
+```json
+{
+  "name": "plan_operations",
+  "arguments": {
+    "document_id": "doc_01J9Z3K7",
+    "include_preview": true,
+    "operations": [
+      { "op": "draw_rectangle", "params": { "rect": { "x": 8, "y": 8, "width": 24, "height": 16 }, "filled": true, "color": { "hex": "#B13E53FF" } } }
+    ]
+  }
+}
+```
+
+---
+
+### 11.3. `get_history`
 
 **Группа:** History (дополнительный) · **Аннотации:** `readOnlyHint:true` · **Транзакция:** чтение.
 
@@ -2962,7 +3022,7 @@ meta: {
 
 ---
 
-### 11.3. `get_task_status`
+### 11.4. `get_task_status`
 
 **Группа:** Tasks (дополнительный) · **Аннотации:** `readOnlyHint:true` · **Транзакция:** чтение.
 
@@ -3001,7 +3061,7 @@ meta: {
 
 ---
 
-### 11.4. `cancel_task`
+### 11.5. `cancel_task`
 
 **Группа:** Tasks (дополнительный) · **Аннотации:** `readOnlyHint:false`, `destructiveHint:false`, `idempotentHint:true` · **Транзакция:** не документная (кооперативная отмена задачи).
 
