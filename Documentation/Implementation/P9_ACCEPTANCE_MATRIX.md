@@ -1,5 +1,7 @@
 # Матрица приёмки Pixora 1.0 — сценарии S01–S28 (P9)
 
+> **Обновление Stage 9:** примечание про stored-DEFLATE (S14/S15) закрыто — writer использует реальный DEFLATE, см. [`STAGE9_DEFLATE_ENCODER_REPORT.md`](STAGE9_DEFLATE_ENCODER_REPORT.md).
+
 - **Дата:** 20.12.2026
 - **Основание:** `Documentation/Architecture/19_TESTING_ARCHITECTURE.md` §8 (обязательный набор приёмки), §9 (уровни CI).
 - **Как читать:** для каждого сценария указаны новые P9 end-to-end тесты (где добавлены) и существующие наборы P2–P8, покрывающие контракт. Все перечисленные наборы входят в `cargo test --workspace --all-targets --locked` / `scripts/check.ps1` и зелёные на момент P9.

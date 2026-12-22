@@ -1,11 +1,11 @@
 //! Golden-image infrastructure: minimal deterministic RGBA8 PNG codec and a golden store.
 //!
-//! The PNG codec here is deliberately tiny and dependency-free: it writes
-//! valid RGBA8 PNG files using uncompressed ("stored") DEFLATE blocks with
-//! deterministic chunk layout, and reads back PNG files produced by this
-//! encoder. It is intended **only** for golden tests in the foundation stage.
-//! The full PNG adapter (all color types, filters, compressed DEFLATE) arrives
-//! with the File Format Engine in P6.
+//! The PNG writer here stays tiny and dependency-free: it writes valid RGBA8
+//! PNG files using uncompressed ("stored") DEFLATE blocks with deterministic
+//! chunk layout so checked-in golden bytes remain stable. The reader decodes
+//! RGBA8 filter-0 PNGs with arbitrary zlib/DEFLATE blocks via
+//! `pixora-core::formats::compression`, so it can verify previews produced by
+//! the full PNG encoder.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -250,10 +250,10 @@ impl RgbaImage {
         out
     }
 
-    /// Decodes a PNG produced by [`RgbaImage::encode_png`].
+    /// Decodes an 8-bit RGBA, non-interlaced PNG with filter type 0.
     ///
-    /// Only 8-bit RGBA, non-interlaced images with filter type 0 and stored
-    /// DEFLATE blocks are supported.
+    /// Supports stored, fixed-Huffman and dynamic-Huffman DEFLATE blocks
+    /// (through `pixora-core`'s zlib decoder).
     pub fn decode_png(bytes: &[u8]) -> Result<Self, GoldenError> {
         if bytes.len() < PNG_SIGNATURE.len() + 12 || bytes[..8] != PNG_SIGNATURE {
             return Err(GoldenError::InvalidPng("bad PNG signature".into()));
@@ -402,78 +402,9 @@ fn zlib_encode_stored(raw: &[u8]) -> Vec<u8> {
 }
 
 fn zlib_decode_stored(data: &[u8]) -> Result<Vec<u8>, GoldenError> {
-    if data.len() < 6 {
-        return Err(GoldenError::InvalidPng("zlib stream is too short".into()));
-    }
-    let cmf = data[0];
-    let flg = data[1];
-    if cmf & 0x0F != 8 {
-        return Err(GoldenError::InvalidPng(
-            "unsupported zlib compression method".into(),
-        ));
-    }
-    if (u16::from(cmf) * 256 + u16::from(flg)) % 31 != 0 {
-        return Err(GoldenError::InvalidPng("invalid zlib header check bits".into()));
-    }
-    if flg & 0x20 != 0 {
-        return Err(GoldenError::InvalidPng(
-            "zlib preset dictionary is not supported".into(),
-        ));
-    }
-    let mut pos = 2usize;
-    let mut out = Vec::new();
-    loop {
-        if pos >= data.len() {
-            return Err(GoldenError::InvalidPng("unterminated deflate stream".into()));
-        }
-        let header = data[pos];
-        pos += 1;
-        let is_final = header & 1 == 1;
-        let block_type = (header >> 1) & 0x03;
-        if block_type != 0 {
-            return Err(GoldenError::InvalidPng(
-                "only stored DEFLATE blocks are supported by the golden PNG helper".into(),
-            ));
-        }
-        if pos + 4 > data.len() {
-            return Err(GoldenError::InvalidPng(
-                "truncated stored deflate block header".into(),
-            ));
-        }
-        let len = u16::from_le_bytes([data[pos], data[pos + 1]]);
-        let nlen = u16::from_le_bytes([data[pos + 2], data[pos + 3]]);
-        pos += 4;
-        if len != !nlen {
-            return Err(GoldenError::InvalidPng(
-                "corrupt stored deflate block length".into(),
-            ));
-        }
-        let end = pos + usize::from(len);
-        if end > data.len() {
-            return Err(GoldenError::InvalidPng(
-                "truncated stored deflate block data".into(),
-            ));
-        }
-        let new_len = (out.len() as u64).saturating_add(u64::from(len));
-        if new_len > MAX_IMAGE_PIXELS * 4 + MAX_IMAGE_PIXELS {
-            return Err(GoldenError::InvalidPng("decompressed image is too large".into()));
-        }
-        out.extend_from_slice(&data[pos..end]);
-        pos = end;
-        if is_final {
-            break;
-        }
-    }
-    if pos + 4 != data.len() {
-        return Err(GoldenError::InvalidPng(
-            "unexpected trailing bytes after deflate stream".into(),
-        ));
-    }
-    let expected = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
-    if adler32(&out) != expected {
-        return Err(GoldenError::InvalidPng("Adler-32 checksum mismatch".into()));
-    }
-    Ok(out)
+    let limit = usize::try_from(MAX_IMAGE_PIXELS.saturating_mul(5)).unwrap_or(usize::MAX);
+    pixora_core::formats::compression::zlib_decompress(data, limit)
+        .map_err(|error| GoldenError::InvalidPng(format!("invalid zlib stream: {error}")))
 }
 
 fn crc32_ieee(data: &[u8]) -> u32 {

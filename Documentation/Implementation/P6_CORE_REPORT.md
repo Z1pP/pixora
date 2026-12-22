@@ -1,5 +1,7 @@
 # Отчёт этапа P6 — File Format Engine
 
+> **Обновление Stage 9:** ограничение stored DEFLATE writer’а закрыто — `zlib_compress` теперь пишет детерминированный LZ77 + fixed/dynamic Huffman DEFLATE (stored fallback), golden `.pixora` обновлены (2 188/2 087 Б), см. [`STAGE9_DEFLATE_ENCODER_REPORT.md`](STAGE9_DEFLATE_ENCODER_REPORT.md). Остальные ограничения P6 в силе.
+
 - **Дата:** 19.12.2026
 - **Статус:** завершён (задачи P6-01…P6-10 закрыты, DoD P6 выполнен)
 - **Основание:** [`P6_PLAN.md`](P6_PLAN.md), `Documentation/Architecture/11_FILE_FORMAT_ENGINE.md`, `12_APPLICATION_API.md`, `10_COLOR_MANAGEMENT.md` (§7), `18_PERFORMANCE_ARCHITECTURE.md` (§10), `19_TESTING_ARCHITECTURE.md` (§3.4), `21_DEVELOPMENT_ROADMAP.md` (§P6)

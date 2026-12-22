@@ -342,9 +342,9 @@ fn p5_rgba_interactive_tools_golden() {
         ]),
         &ui_p,
     );
-    // 256x256 exceeds the preview byte budget in the test policy, so the
-    // preview is deterministically downscaled to 128x128.
-    assert_eq!((image.width(), image.height()), (128, 128));
+    // With real DEFLATE compression the 256x256 preview fits the test policy
+    // byte budget, so no downscale is applied.
+    assert_eq!((image.width(), image.height()), (256, 256));
     assert_golden(&golden_store(), "p5_rgba_tools", &image);
 }
 

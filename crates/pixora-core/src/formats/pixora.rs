@@ -5,8 +5,8 @@
 //! Deviations documented in IADR-0007:
 //! * `DOCM` is the canonical `ModelIr` JSON with palette entries moved to
 //!   `PLTE` chunks (`palettes[].chunkIndex`/`entryCount`/`entryNames`);
-//! * zlib codec writes deterministic stored DEFLATE blocks (valid RFC 1950,
-//!   accepted by any decoder); the reader supports full DEFLATE inflate.
+//! * zlib codec writes deterministic DEFLATE (LZ77 + fixed/dynamic Huffman,
+//!   stored fallback; valid RFC 1950); the reader supports full DEFLATE inflate.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
