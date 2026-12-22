@@ -6,9 +6,10 @@
 //! (strict `additionalProperties: false`, shared `$defs`, explicit bounds).
 //! Tools are returned in the deterministic order of the specification.
 
-use pixora_app::{scope, JsonValue};
+use pixora_app::{operation_spec, JsonValue, Principal};
 
-/// A tool description plus the scope required to list/call it.
+/// A tool description plus permission metadata derived from the unified
+/// Application API operation registry.
 #[derive(Clone, Debug)]
 pub struct ToolDef {
     /// Stable MCP tool name (equals the Application API operation name).
@@ -21,19 +22,29 @@ pub struct ToolDef {
     pub input_schema: JsonValue,
     /// JSON Schema 2020-12 for `structuredContent`.
     pub output_schema: JsonValue,
-    /// Whether the tool only reads state.
+    /// Whether the tool only reads state (must match the operation registry).
     pub read_only: bool,
-    /// Whether the tool is destructive (confirmation policy applies).
+    /// Whether the tool is destructive (must match the operation registry).
     pub destructive: bool,
     /// Whether repeated calls with identical state are no-ops.
     pub idempotent: bool,
-    /// Scope required for visibility/call authorization.
-    pub required_scope: &'static str,
     /// Whether background execution via the MCP Tasks extension is supported.
     pub task_capable: bool,
 }
 
 impl ToolDef {
+    /// Scopes required to list/call this tool, from the unified registry.
+    /// Returns `None` (fail-closed) when the tool is not registered.
+    pub fn required_scopes(&self) -> Option<&'static [&'static str]> {
+        operation_spec(self.name).map(|spec| spec.required_scopes)
+    }
+
+    /// Returns `true` when `principal` holds every scope required by this tool.
+    pub fn allowed_for(&self, principal: &Principal) -> bool {
+        self.required_scopes()
+            .is_some_and(|scopes| scopes.iter().all(|scope| principal.has_scope(scope)))
+    }
+
     /// MCP `Tool` object for `tools/list`.
     pub fn to_mcp_json(&self) -> JsonValue {
         JsonValue::object([
@@ -535,7 +546,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_CREATE,
         task_capable: false,
     });
 
@@ -554,7 +564,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: true,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_READ,
         task_capable: false,
     });
 
@@ -581,7 +590,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: true,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_READ,
         task_capable: false,
     });
 
@@ -600,7 +608,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: true,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_READ,
         task_capable: false,
     });
 
@@ -642,7 +649,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -666,7 +672,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: true,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -696,7 +701,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -728,7 +732,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -761,7 +764,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -795,7 +797,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -823,7 +824,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: true,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -859,7 +859,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -896,7 +895,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -916,7 +914,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -937,7 +934,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -962,7 +958,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -983,7 +978,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -999,7 +993,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1082,7 +1075,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: true,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_READ,
         task_capable: false,
     });
 
@@ -1131,7 +1123,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: true,
     });
 
@@ -1150,7 +1141,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: true,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_READ,
         task_capable: false,
     });
 
@@ -1169,7 +1159,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1200,7 +1189,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_CREATE,
         task_capable: true,
     });
 
@@ -1222,7 +1210,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: true,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1257,7 +1244,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: true,
     });
 
@@ -1281,7 +1267,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1308,7 +1293,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1332,7 +1316,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1356,7 +1339,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1380,7 +1362,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1405,7 +1386,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: true,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_READ,
         task_capable: false,
     });
 
@@ -1438,7 +1418,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1470,7 +1449,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1495,7 +1473,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: true,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_READ,
         task_capable: false,
     });
 
@@ -1520,7 +1497,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: true,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_READ,
         task_capable: false,
     });
 
@@ -1610,7 +1586,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1632,7 +1607,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1654,7 +1628,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1681,7 +1654,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1707,7 +1679,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: true,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1732,7 +1703,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: true,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1757,7 +1727,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1787,7 +1756,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1812,7 +1780,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: true,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_READ,
         task_capable: false,
     });
 
@@ -1831,7 +1798,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: true,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_READ,
         task_capable: false,
     });
 
@@ -1858,7 +1824,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1884,7 +1849,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1909,7 +1873,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: true,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1930,7 +1893,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1951,7 +1913,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -1976,7 +1937,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: true,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_READ,
         task_capable: false,
     });
 
@@ -2015,7 +1975,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::EXPORT,
         task_capable: true,
     });
 
@@ -2056,7 +2015,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::EXPORT,
         task_capable: true,
     });
 
@@ -2117,7 +2075,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::EXPORT,
         task_capable: true,
     });
 
@@ -2145,7 +2102,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::EXPORT,
         task_capable: true,
     });
 
@@ -2170,7 +2126,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::EXPORT,
         task_capable: true,
     });
 
@@ -2195,7 +2150,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: true,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_READ,
         task_capable: false,
     });
 
@@ -2218,7 +2172,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: true,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_READ,
         task_capable: false,
     });
 
@@ -2238,7 +2191,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: true,
         destructive: false,
         idempotent: true,
-        required_scope: scope::DOCUMENTS_READ,
         task_capable: false,
     });
 
@@ -2304,7 +2256,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -2335,7 +2286,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -2366,7 +2316,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -2402,7 +2351,6 @@ pub fn catalog() -> Vec<ToolDef> {
         read_only: false,
         destructive: false,
         idempotent: false,
-        required_scope: scope::DOCUMENTS_WRITE,
         task_capable: false,
     });
 
@@ -2440,6 +2388,23 @@ mod tests {
         let mut names = std::collections::BTreeSet::new();
         for tool in &tools {
             assert!(names.insert(tool.name), "duplicate tool {}", tool.name);
+            let spec = pixora_app::operation_spec(tool.name)
+                .unwrap_or_else(|| panic!("MCP tool {} is missing from the operation registry", tool.name));
+            assert_eq!(
+                tool.read_only, spec.read_only,
+                "read_only mismatch for {}",
+                tool.name
+            );
+            assert_eq!(
+                tool.destructive, spec.destructive,
+                "destructive mismatch for {}",
+                tool.name
+            );
+            assert!(
+                !spec.required_scopes.is_empty(),
+                "tool {} has no required scopes",
+                tool.name
+            );
             let schema = &tool.input_schema;
             assert_eq!(schema.get("type").and_then(JsonValue::as_str), Some("object"));
             assert_eq!(

@@ -22,14 +22,20 @@ use pixora_core::util::{
 };
 
 use crate::events::{EventBus, EventCategory};
+use crate::operations::operation_spec;
 use crate::params::{
     field_error, fnv1a64_hex, opt_i64, opt_str, parse_context_id, parse_document_id, parse_transaction_id,
     require_object,
 };
+use crate::support::sha256_hex;
 use crate::types::{
-    scope, Artifact, AuditRecord, CallOptions, EditingContext, Principal, PrincipalKind, TxState,
+    scope, Artifact, AuditEvent, AuditRecord, CallOptions, EditingContext, OriginMeta, Principal,
+    PrincipalKind, TxState,
 };
 use crate::{mutations, ops_document, ops_events, ops_preview, ops_query, ops_tools, ops_transactions};
+
+/// Maximum retained audit records (oldest records are dropped first).
+pub const AUDIT_LOG_CAPACITY: usize = 10_000;
 
 /// Operator environment handed to pure mutation operations.
 pub(crate) struct OpEnv {
@@ -380,6 +386,8 @@ impl PixoraApp {
     /// or `ErrorEnvelope` as JSON.
     pub fn execute(&mut self, operation: &str, params: JsonValue, options: &CallOptions) -> JsonValue {
         self.housekeeping();
+        let started_ms = self.now_ms();
+        let args_digest = sha256_hex(params.to_json_string().as_bytes());
         let request_id = self.ids.next_request_id().as_str().to_string();
         let mut pending_idem: Option<(IdemKey, String)> = None;
         let mut replay_envelope: Option<JsonValue> = None;
@@ -394,7 +402,20 @@ impl PixoraApp {
             }
         }
         if let Some(envelope) = replay_envelope {
-            self.push_audit(operation, options, &request_id, None, None, None, "ok", None);
+            self.push_api_audit(
+                operation,
+                options,
+                &request_id,
+                None,
+                options.transaction_id.as_ref().map(|id| id.as_str()),
+                None,
+                "ok",
+                None,
+                Some("idempotent_replay"),
+                &args_digest,
+                started_ms,
+                &envelope,
+            );
             return envelope;
         }
         let result = match pre_error {
@@ -424,21 +445,30 @@ impl PixoraApp {
                 (envelope, doc, tx, task, Some(error.code))
             }
         };
-        self.push_audit(
+        let document_id = audit_doc.or_else(|| param_id(&params, "document_id"));
+        let transaction_id = audit_tx
+            .or_else(|| param_id(&params, "transaction_id"))
+            .or_else(|| options.transaction_id.as_ref().map(|id| id.as_str().to_string()));
+        let task_id = audit_task.or_else(|| param_id(&params, "task_id"));
+        self.push_api_audit(
             operation,
             options,
             &request_id,
-            audit_doc.as_deref(),
-            audit_tx.as_deref(),
-            audit_task.as_deref(),
+            document_id.as_deref(),
+            transaction_id.as_deref(),
+            task_id.as_deref(),
             if error_code.is_some() { "error" } else { "ok" },
             error_code.map(|c| c.as_str()),
+            None,
+            &args_digest,
+            started_ms,
+            &envelope,
         );
         envelope
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn push_audit(
+    fn push_api_audit(
         &mut self,
         operation: &str,
         options: &CallOptions,
@@ -448,21 +478,104 @@ impl PixoraApp {
         task_id: Option<&str>,
         outcome: &'static str,
         error_code: Option<&'static str>,
+        decision: Option<&str>,
+        args_digest: &str,
+        started_ms: u64,
+        envelope: &JsonValue,
     ) {
         let now = self.now_ms();
-        let seq = self.next_audit_seq;
-        self.next_audit_seq += 1;
-        self.audit.push(AuditRecord {
-            seq,
-            timestamp_ms: now,
+        let revision = envelope
+            .get("data")
+            .and_then(|data| data.get("revision"))
+            .and_then(JsonValue::as_i64)
+            .filter(|revision| *revision >= 0)
+            .map(|revision| revision as u64);
+        let warnings_count = envelope
+            .get("meta")
+            .and_then(|meta| meta.get("warnings"))
+            .and_then(JsonValue::as_array)
+            .map(|warnings| warnings.len() as u64);
+        self.push_audit_record(AuditRecord {
+            seq: 0,
+            timestamp_ms: 0,
             principal_id: options.principal.id.clone(),
+            principal_kind: options.principal.kind,
+            principal_display_name: options.principal.display_name.clone(),
+            category: "api_call".to_string(),
             operation: operation.to_string(),
             request_id: request_id.to_string(),
+            origin: options.origin.clone(),
+            args_digest: Some(args_digest.to_string()),
+            outcome: outcome.to_string(),
+            error_code: error_code.map(str::to_string),
+            decision: decision.map(str::to_string),
+            duration_ms: now.saturating_sub(started_ms),
             document_id: document_id.and_then(|s| DocumentId::parse(s).ok()),
             transaction_id: transaction_id.and_then(|s| TransactionId::parse(s).ok()),
             task_id: task_id.and_then(|s| pixora_core::util::TaskId::parse(s).ok()),
-            outcome,
-            error_code,
+            revision,
+            warnings_count,
+        });
+    }
+
+    fn push_audit_record(&mut self, mut record: AuditRecord) {
+        let now = self.now_ms();
+        record.seq = self.next_audit_seq;
+        self.next_audit_seq = self.next_audit_seq.saturating_add(1);
+        record.timestamp_ms = now;
+        if self.audit.len() >= AUDIT_LOG_CAPACITY {
+            let excess = self.audit.len() + 1 - AUDIT_LOG_CAPACITY;
+            self.audit.drain(0..excess);
+        }
+        self.audit.push(record);
+    }
+
+    /// Records an adapter security event (scope denial, confirmation decision,
+    /// policy/rate limit) in the AppHost audit trail, attributed to `principal`.
+    pub fn record_audit_event(&mut self, principal: &Principal, event: &AuditEvent) {
+        fn bounded(value: &str, max_chars: usize) -> String {
+            value
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(max_chars)
+                .collect()
+        }
+        fn bounded_opt(value: Option<&String>, max_chars: usize) -> Option<String> {
+            value.map(|text| bounded(text, max_chars))
+        }
+        self.push_audit_record(AuditRecord {
+            seq: 0,
+            timestamp_ms: 0,
+            principal_id: bounded(&principal.id, 128),
+            principal_kind: principal.kind,
+            principal_display_name: principal.display_name.as_deref().map(|name| bounded(name, 128)),
+            category: bounded(&event.category, 64),
+            operation: bounded(&event.operation, 128),
+            request_id: bounded(&event.request_id, 128),
+            origin: OriginMeta {
+                agent: bounded_opt(event.origin.agent.as_ref(), 256),
+                task_id: bounded_opt(event.origin.task_id.as_ref(), 128),
+                correlation_id: bounded_opt(event.origin.correlation_id.as_ref(), 256),
+            },
+            args_digest: bounded_opt(event.args_digest.as_ref(), 128),
+            outcome: bounded(&event.outcome, 32),
+            error_code: bounded_opt(event.error_code.as_ref(), 64),
+            decision: bounded_opt(event.decision.as_ref(), 64),
+            duration_ms: event.duration_ms,
+            document_id: event
+                .document_id
+                .as_deref()
+                .and_then(|id| DocumentId::parse(id).ok()),
+            transaction_id: event
+                .transaction_id
+                .as_deref()
+                .and_then(|id| TransactionId::parse(id).ok()),
+            task_id: event
+                .task_id
+                .as_deref()
+                .and_then(|id| pixora_core::util::TaskId::parse(id).ok()),
+            revision: None,
+            warnings_count: None,
         });
     }
 
@@ -530,6 +643,19 @@ impl PixoraApp {
         require_object(params)?;
         self.housekeeping();
         self.repair_contexts();
+        // Unified permission registry gate (fail-closed): every reachable
+        // operation is declared with all required scopes; handlers keep their
+        // contextual checks (ownership, roots, conditional file write).
+        let spec = operation_spec(operation).ok_or_else(|| {
+            CoreError::new(
+                ErrorCode::UnsupportedOperation,
+                format!("Unknown or unsupported operation: {operation}"),
+            )
+            .with_details(JsonValue::object([("operation", operation.into())]))
+        })?;
+        for required in spec.required_scopes {
+            self.require_scope(&options.principal, required)?;
+        }
         if operation == "create_document" {
             self.require_scope(&options.principal, scope::DOCUMENTS_CREATE)?;
             return ops_document::create_document(self, params, options);
@@ -2003,6 +2129,14 @@ impl PixoraApp {
 // ----------------------------------------------------------------------
 // Free helpers
 // ----------------------------------------------------------------------
+
+fn param_id(params: &JsonValue, key: &str) -> Option<String> {
+    params
+        .get(key)
+        .and_then(JsonValue::as_str)
+        .filter(|value| *value != "active")
+        .map(str::to_string)
+}
 
 fn extract_id(error: &CoreError, key: &str) -> Option<String> {
     let details = error.details.as_ref()?;

@@ -19,7 +19,7 @@ use crate::params::{
     bool_or, field_error, missing, opt_i64, opt_object, opt_str, parse_color, parse_context_id,
     parse_frame_id, parse_layer_id, req_i64,
 };
-use crate::types::{scope, CallOptions, EditingContext, PrincipalKind};
+use crate::types::{scope, CallOptions, EditingContext};
 
 pub(crate) fn context_json(doc: &pixora_core::model::Document, ctx: &EditingContext) -> JsonValue {
     let mut obj = JsonValue::object([
@@ -928,125 +928,16 @@ pub(crate) fn context_color_update(
     ]))
 }
 
-const OPERATIONS: &[&str] = &[
-    "create_document",
-    "close_document",
-    "recovery_list",
-    "recovery_restore",
-    "recovery_discard",
-    "get_document_info",
-    "get_document_structure",
-    "get_canvas_info",
-    "get_workspace_state",
-    "set_active_document",
-    "create_context",
-    "get_context",
-    "update_context",
-    "list_roots",
-    "open_document",
-    "save_document",
-    "save_document_as",
-    "export_png",
-    "export_gif",
-    "export_spritesheet",
-    "export_json_metadata",
-    "export_ase",
-    "export_palette",
-    "import_palette",
-    "get_capabilities",
-    "get_audit_log",
-    "begin_transaction",
-    "commit_transaction",
-    "rollback_transaction",
-    "renew_transaction",
-    "get_transaction_status",
-    "revoke_write_lease",
-    "undo",
-    "redo",
-    "apply_operations",
-    "get_history",
-    "get_undo_redo_state",
-    "get_task_status",
-    "cancel_task",
-    "list_tasks",
-    "create_layer",
-    "delete_layer",
-    "rename_layer",
-    "move_layer",
-    "set_layer_visibility",
-    "set_layer_opacity",
-    "set_layer_blend_mode",
-    "set_layer_properties",
-    "get_layers",
-    "get_layer_info",
-    "draw_pixel",
-    "draw_line",
-    "draw_rectangle",
-    "draw_ellipse",
-    "draw_polygon",
-    "draw_polyline",
-    "fill_area",
-    "erase_area",
-    "erase_stroke",
-    "sample_color",
-    "get_pixel",
-    "move_layer_content",
-    "create_selection",
-    "clear_selection",
-    "invert_selection",
-    "move_selection",
-    "delete_selection_content",
-    "get_selection",
-    "create_frame",
-    "duplicate_frame",
-    "delete_frame",
-    "reorder_frames",
-    "set_frame_duration",
-    "set_frame_durations",
-    "create_animation_tag",
-    "update_animation_tag",
-    "delete_animation_tag",
-    "get_timeline",
-    "get_animation_info",
-    "get_frame_info",
-    "create_palette",
-    "add_palette_color",
-    "remove_palette_color",
-    "set_palette_color",
-    "set_palette",
-    "set_palette_transparent_index",
-    "get_palette",
-    "get_palettes",
-    "set_foreground_color",
-    "set_background_color",
-    "get_document_preview",
-    "get_render_tiles",
-    "playback_play",
-    "playback_pause",
-    "playback_stop",
-    "playback_step",
-    "playback_set_speed",
-    "playback_set_loop_mode",
-    "get_playback_state",
-    "apply_view_intent",
-    "subscribe",
-    "unsubscribe",
-    "poll_events",
-    "get_artifact",
-    "list_artifacts",
-    "delete_artifact",
-    "begin_tool_session",
-    "tool_pointer",
-    "tool_end",
-    "tool_cancel",
-];
-
 fn capabilities(app: &PixoraApp) -> JsonValue {
     JsonValue::object([
         ("api_version", "1.0".into()),
         (
             "operations",
-            JsonValue::array(OPERATIONS.iter().map(|op| JsonValue::String((*op).to_string()))),
+            JsonValue::array(
+                crate::operations::all_operations()
+                    .iter()
+                    .map(|spec| JsonValue::String(spec.name.to_string())),
+            ),
         ),
         ("tools", app.tools.to_json()),
         (
@@ -1060,15 +951,9 @@ fn capabilities(app: &PixoraApp) -> JsonValue {
         (
             "scopes",
             JsonValue::array(
-                [
-                    scope::DOCUMENTS_READ,
-                    scope::DOCUMENTS_CREATE,
-                    scope::DOCUMENTS_WRITE,
-                    scope::EXPORT,
-                    scope::LEASE_REVOKE,
-                ]
-                .into_iter()
-                .map(Into::into),
+                scope::ALL
+                    .iter()
+                    .map(|name| JsonValue::String((*name).to_string())),
             ),
         ),
         (
@@ -1080,7 +965,7 @@ fn capabilities(app: &PixoraApp) -> JsonValue {
 }
 
 fn audit_log(app: &PixoraApp, params: &JsonValue, options: &CallOptions) -> CoreResult<JsonValue> {
-    app.require_scope(&options.principal, scope::DOCUMENTS_READ)?;
+    app.require_scope(&options.principal, scope::AUDIT_READ)?;
     let limit = opt_i64(params, "limit")?.unwrap_or(50);
     let max = i64::from(app.policy.limits.max_page_size);
     if limit < 1 || limit > max {
@@ -1094,11 +979,9 @@ fn audit_log(app: &PixoraApp, params: &JsonValue, options: &CallOptions) -> Core
         Some(_) => return Err(field_error("offset", "offset must be >= 0")),
         None => 0,
     };
-    let visible_all = matches!(options.principal.kind, PrincipalKind::Ui | PrincipalKind::System);
     let records: Vec<JsonValue> = app
         .audit
         .iter()
-        .filter(|r| visible_all || r.principal_id == options.principal.id)
         .skip(offset)
         .take(limit as usize)
         .map(|r| r.to_json())

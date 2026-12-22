@@ -7,7 +7,10 @@
 //!   Tasks extension APIs, progress/cancellation);
 //! * full 63-tool catalog, newline-delimited JSON-RPC stdio transport, a
 //!   loopback Streamable HTTP transport and an in-memory transport for
-//!   protocol/parity tests;
+//!   protocol/parity tests; tool scopes and confirmation classification come
+//!   from the `pixora-app` unified operation registry, and adapter security
+//!   events (scope denials, confirmations, rate limits) are recorded in the
+//!   AppHost audit trail;
 //! * launch profiles (`viewer`, `editor`, `exporter`, `admin`; `artist` is a
 //!   legacy alias for `editor`) that only narrow the Application API scopes
 //!   (never `lease:revoke`);

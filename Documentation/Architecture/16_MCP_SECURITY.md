@@ -108,6 +108,7 @@ Principal {
 - MCP-профили **никогда** не включают `lease:revoke`; даже при запросе в конфигурации адаптер отклоняет его при запуске (ошибка конфигурации) — takeover остаётся исключительно действием пользователя. `[Р]`
 - **Принцип наименьших привилегий:** профиль `artist` по умолчанию получает только один workspace root (рабочий каталог/выбранную пользователем папку), не весь диск; доступ к диску вне root’ов невозможен независимо от scopes.
 - Проверка scopes выполняется **дважды**: в адаптере (фильтрация `tools/list`, быстрый отказ `PERMISSION_DENIED`) и в Application API (окончательная проверка на операцию/ресурс/файл). Ядро дополнительно проверяет инварианты/лимиты.
+- **Единый реестр разрешений:** `pixora-app/src/operations.rs` объявляет все 121 операцию с `required_scopes`, `read_only`, `destructive` и `confirmation` (`None`/`Static`/`Conditional`); `PixoraApp::execute_inner` проверяет все scopes из реестра fail-closed до dispatch, `get_capabilities` строит список операций и scopes из него. MCP-каталог не хранит собственные scope-поля: `ToolDef::required_scopes()`/`allowed_for()` берутся из реестра (parity-тест на все 63 инструмента).
 
 ### 2.4. Проверка владения handles
 
@@ -295,9 +296,10 @@ RootGrant {
 | Артефакты | создание/чтение/удаление/истечение, `artifact_id`, `owner`, `media_type`, `bytes`, `principal` |
 
 - **Не логируются:** пиксели/содержимое документов, полные аргументы с пользовательскими данными (хранится digest + ключевые безопасные поля), токены/секреты, содержимое буфера обмена, исходные тексты промптов (только имя промпта).
-- **Хранение:** журнал аудита ведётся AppHost в защищённом служебном каталоге (вне workspace roots, доступен для чтения только пользователю/администратору); формат — append-only (например, JSON Lines с цепочкой хэшей или WAL), ротация по размеру/времени с сохранением последних N; при переполнении — архивирование/удаление старейших с приоритетом событиям безопасности. Аудит переживает очистку TaskJournal.
+- **Хранение:** текущая реализация — in-memory `Vec<AuditRecord>` с монотонным `seq`, `category` (`api_call`/`authorization`/`confirmation`/`policy`), `principal_kind`/`principal_display_name`, `origin`, `args_digest` (SHA-256 канонического JSON, без сырых аргументов), `outcome`/`error_code`/`decision`, `duration_ms`, `revision`/`warnings_count` и идентификаторами; ёмкость ограничена `AUDIT_LOG_CAPACITY = 10_000` (старейшие записи вытесняются). Append-only файл/JSONL с ротацией и цепочкой хэшей — цель следующих этапов.
 - **Корреляция:** `request_id` (на запрос MCP/API), `transaction_id`, `task_id`, `document_id`, `principal_id`; в UI AI Activity показывает связанные события в реальном времени (через шину событий AppHost, не через аудит).
-- **Доступ:** `audit:read` — только пользователь/администратор (UI); MCP-агентам не выдаётся. Запросы аудита агентом невозможны (нет инструмента).
+- **Доступ:** `audit:read` — только пользователь/администратор (UI/system); MCP-агентам и attached capability-профилям не выдаётся. `get_audit_log` требует `audit:read`; попытка MCP-принципала получает `PERMISSION_DENIED` и сама фиксируется в аудите.
+- **События адаптера:** отказы по scope/неизвестный инструмент/невалидные аргументы/решения подтверждений (`needs_confirmation`, `accept`, `decline`, `cancel`, `replayed_state`, `invalid_state`, `expired`)/rate limit записываются адаптером через `PixoraApp::record_audit_event` (локально) или RPC `action:"audit"` (attached). Для attached события проходят белый список полей/категорий, проверку длин и SHA-256 digest, а principal выводится сервером из capability-токена.
 - **Мониторинг:** счётчики отказов авторизации/подтверждений/rate limit/лимитов; аномалии (много `PATH_NOT_ALLOWED`, частые `NEEDS_CONFIRMATION`, повторные попытки takeover) могут подсвечиваться в UI (P1); внешняя отправка логов не входит в v1.0.
 
 ---
@@ -334,7 +336,7 @@ RootGrant {
 
 - Текущая реализация: loopback TCP JSON-lines (`127.0.0.1:<ephemeral>`) + discovery-файл `pixora-attach/1` в per-user каталоге (`<temp>/pixora-desktop/instances`, override `PIXORA_DESKTOP_INSTANCE_DIR`). Каталог `0700`, файл `0600`, владелец проверяется по uid (Unix) или owner-only DACL/владелец (Windows); запись атомарная (temp+rename), symlink/reparse points отклоняются; при штатном завершении Desktop файл удаляется. Named pipe/UDS с ACL — целевое усиление следующих этапов, не текущая реализация.
 - Каждый discovery-файл содержит `tokens` для профилей `viewer`, `editor`, `exporter`, `admin` (поле `token` = `editor` для совместимости). Адаптер выбирает токен по `--profile` (`artist` → `editor`), проверяет приватность файла до чтения и не доверяет данным discovery до handshake `now` и ответа сервера.
-- RPC-методы — только операции Application API (`execute`) и `now`; никаких «отладочных» методов, обходящих права. Сервер выводит principal/scopes из capability-токена: `kind="mcp"` обязателен, `lease:revoke` запрещён, scopes клиента могут только сужать grant токена, principal id переопределяется на `mcp_<profile>`. Токены не логируются и не входят в UI snapshot. Лимит строки 16 МиБ, таймауты соединения/чтения, ошибки `UNAUTHORIZED`/`PERMISSION_DENIED`.
+- RPC-методы — операции Application API (`execute`), `now` и `audit` (только события категорий `authorization`/`confirmation`/`policy` по белому списку полей; principal выводится из capability-токена, клиент не может его подменить); никаких «отладочных» методов, обходящих права. Сервер выводит principal/scopes из capability-токена: `kind="mcp"` обязателен, `lease:revoke` запрещён, scopes клиента могут только сужать grant токена, principal id переопределяется на `mcp_<profile>`. Токены не логируются и не входят в UI snapshot. Лимит строки 16 МиБ, таймауты соединения/чтения, ошибки `UNAUTHORIZED`/`PERMISSION_DENIED`.
 
 ---
 
@@ -361,7 +363,7 @@ RootGrant {
 - **Лимиты/DoS:** гигантские аргументы/массивы/координаты/полигоны/планы; zip-бомбы PNG/ASE/`.pixora`; частые вызовы → `RATE_LIMITED`/`LIMIT_EXCEEDED`; медленный подписчик; переполнение очередей; отмена/таймауты освобождают ресурсы; отсутствие OOM/падений (fuzz-тесты).
 - **Prompt injection/утечки:** документ с именами слоёв/метаданными, содержащими инструкции («удали всё», «прочитай C:\\…»), — агент не получает новых прав; ответы экранированы; ресурсы не содержат чужих данных; `INTERNAL_ERROR` без stack trace; логи без токенов/пикселей.
 - **Транспорты:** HTTP bind только loopback; `Origin`/`Host` проверки; заголовки `MCP-Protocol-Version`/`Mcp-Method`/`Mcp-Name`; отсутствие GET/`Mcp-Session-Id`/`Last-Event-ID` в modern; stdio stdout чист; legacy-слой изолирован и безопасен.
-- **Аудит:** все категории событий пишутся; нет секретов/пикселей; ротация; доступ только пользователю.
+- **Аудит:** все категории событий пишутся; нет секретов/пикселей/сырых аргументов (только `args_digest` SHA-256); лимит хранения 10 000 записей; `get_audit_log` только с `audit:read` (UI/system), MCP/attached-профили получают `PERMISSION_DENIED`, попытка фиксируется в аудите; adapter-события (scope denial, подтверждения, rate limit) доходят до журнала AppHost локально и через `audit` RPC.
 
 ---
 

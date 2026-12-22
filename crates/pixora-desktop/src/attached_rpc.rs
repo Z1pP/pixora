@@ -27,7 +27,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pixora_app::{
-    scope, CallOptions, ContextId, JsonValue, OriginMeta, Principal, PrincipalKind, TransactionId,
+    scope, AuditEvent, CallOptions, ContextId, JsonValue, OriginMeta, Principal, PrincipalKind, TransactionId,
 };
 use pixora_platform::{ensure_private_dir, remove_private_file, write_private_file_atomic};
 
@@ -112,6 +112,15 @@ impl AttachedCapability {
             profile,
             scopes: names.iter().map(|name| (*name).to_string()).collect(),
         }
+    }
+}
+
+fn capability_principal(capability: &AttachedCapability) -> Principal {
+    Principal {
+        id: format!("mcp_{}", capability.profile),
+        kind: PrincipalKind::Mcp,
+        display_name: Some(format!("pixora-mcp (attached profile: {})", capability.profile)),
+        scopes: capability.scopes.clone(),
     }
 }
 
@@ -500,6 +509,168 @@ fn decode_options(
     Ok(options)
 }
 
+fn valid_audit_text(value: &str, max_chars: usize) -> bool {
+    !value.is_empty() && value.chars().count() <= max_chars && value.chars().all(|ch| !ch.is_control())
+}
+
+fn decode_audit_event(value: Option<&JsonValue>) -> Result<AuditEvent, (&'static str, String)> {
+    const ALLOWED: [&str; 12] = [
+        "category",
+        "operation",
+        "request_id",
+        "outcome",
+        "origin",
+        "args_digest",
+        "error_code",
+        "decision",
+        "duration_ms",
+        "document_id",
+        "transaction_id",
+        "task_id",
+    ];
+    let Some(raw) = value.filter(|value| !value.is_null()) else {
+        return Err(("INVALID_ARGUMENT", "audit action requires an event object".into()));
+    };
+    let Some(obj) = raw.as_object() else {
+        return Err(("INVALID_ARGUMENT", "audit event must be an object".into()));
+    };
+    for key in obj.keys() {
+        if !ALLOWED.contains(&key.as_str()) {
+            return Err(("INVALID_ARGUMENT", format!("Unknown audit event field {key:?}")));
+        }
+    }
+    let required_text = |key: &str, max_chars: usize| -> Result<String, (&'static str, String)> {
+        let Some(text) = obj.get(key).and_then(JsonValue::as_str) else {
+            return Err((
+                "INVALID_ARGUMENT",
+                format!("event.{key} must be a non-empty string"),
+            ));
+        };
+        if !valid_audit_text(text, max_chars) {
+            return Err((
+                "INVALID_ARGUMENT",
+                format!("event.{key} must be 1..={max_chars} characters without control characters"),
+            ));
+        }
+        Ok(text.to_string())
+    };
+    let optional_text = |key: &str, max_chars: usize| -> Result<Option<String>, (&'static str, String)> {
+        match obj.get(key) {
+            None | Some(JsonValue::Null) => Ok(None),
+            Some(JsonValue::String(text)) if valid_audit_text(text, max_chars) => Ok(Some(text.clone())),
+            Some(_) => Err((
+                "INVALID_ARGUMENT",
+                format!("event.{key} must be a non-empty string up to {max_chars} characters"),
+            )),
+        }
+    };
+    let category = required_text("category", 32)?;
+    if !matches!(category.as_str(), "authorization" | "confirmation" | "policy") {
+        return Err((
+            "INVALID_ARGUMENT",
+            "event.category must be authorization, confirmation or policy".into(),
+        ));
+    }
+    let operation = required_text("operation", 128)?;
+    let request_id = required_text("request_id", 128)?;
+    let outcome = required_text("outcome", 16)?;
+    if !matches!(outcome.as_str(), "ok" | "denied" | "error") {
+        return Err((
+            "INVALID_ARGUMENT",
+            "event.outcome must be ok, denied or error".into(),
+        ));
+    }
+    let error_code = optional_text("error_code", 64)?;
+    if let Some(code) = &error_code {
+        if !code
+            .chars()
+            .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_')
+        {
+            return Err((
+                "INVALID_ARGUMENT",
+                "event.error_code must contain only uppercase letters, digits and underscores".into(),
+            ));
+        }
+    }
+    let decision = optional_text("decision", 64)?;
+    if let Some(decision_value) = &decision {
+        if !decision_value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+        {
+            return Err((
+                "INVALID_ARGUMENT",
+                "event.decision contains unsupported characters".into(),
+            ));
+        }
+    }
+    let args_digest = optional_text("args_digest", 128)?;
+    if let Some(digest) = &args_digest {
+        if digest.len() != 64
+            || !digest
+                .chars()
+                .all(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_uppercase())
+        {
+            return Err((
+                "INVALID_ARGUMENT",
+                "event.args_digest must be a 64-character lowercase hex SHA-256 digest".into(),
+            ));
+        }
+    }
+    let duration_ms = match obj.get("duration_ms") {
+        None | Some(JsonValue::Null) => 0,
+        Some(value) => {
+            let Some(ms) = value.as_i64().filter(|ms| (0..=3_600_000).contains(ms)) else {
+                return Err((
+                    "INVALID_ARGUMENT",
+                    "event.duration_ms must be an integer in 0..=3600000".into(),
+                ));
+            };
+            ms as u64
+        }
+    };
+    let mut origin = OriginMeta::default();
+    if let Some(raw_origin) = obj.get("origin").filter(|value| !value.is_null()) {
+        let Some(origin_obj) = raw_origin.as_object() else {
+            return Err(("INVALID_ARGUMENT", "event.origin must be an object".into()));
+        };
+        for key in origin_obj.keys() {
+            if !matches!(key.as_str(), "agent" | "task_id" | "correlation_id") {
+                return Err(("INVALID_ARGUMENT", format!("Unknown audit origin field {key:?}")));
+            }
+        }
+        let origin_field = |key: &str| -> Result<Option<String>, (&'static str, String)> {
+            match origin_obj.get(key) {
+                None | Some(JsonValue::Null) => Ok(None),
+                Some(JsonValue::String(text)) if valid_audit_text(text, 256) => Ok(Some(text.clone())),
+                Some(_) => Err((
+                    "INVALID_ARGUMENT",
+                    format!("event.origin.{key} must be a non-empty string up to 256 characters"),
+                )),
+            }
+        };
+        origin = OriginMeta {
+            agent: origin_field("agent")?,
+            task_id: origin_field("task_id")?,
+            correlation_id: origin_field("correlation_id")?,
+        };
+    }
+    Ok(AuditEvent {
+        category,
+        operation,
+        request_id,
+        origin,
+        args_digest,
+        outcome,
+        error_code,
+        decision,
+        duration_ms,
+        document_id: optional_text("document_id", 128)?,
+        transaction_id: optional_text("transaction_id", 128)?,
+        task_id: optional_text("task_id", 128)?,
+    })
+}
+
 fn handle_request(
     desktop: &Mutex<DesktopApp>,
     capabilities: &BTreeMap<String, AttachedCapability>,
@@ -521,6 +692,22 @@ fn handle_request(
                 guard.app().now_ms()
             };
             (transport_ok(id, JsonValue::Null, now), false)
+        }
+        "audit" => {
+            let event = match decode_audit_event(request.get("event")) {
+                Ok(event) => event,
+                Err((code, message)) => return (transport_error(id, code, &message), false),
+            };
+            let principal = capability_principal(capability);
+            let now = {
+                let mut guard = desktop.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.app_mut().record_audit_event(&principal, &event);
+                guard.app().now_ms()
+            };
+            (
+                transport_ok(id, JsonValue::object([("recorded", true.into())]), now),
+                false,
+            )
         }
         "execute" => {
             let operation = match request.get("operation").and_then(JsonValue::as_str) {
