@@ -155,6 +155,7 @@ pub const OPERATIONS: &[OperationSpec] = &[
     write("undo"),
     write("redo"),
     write("apply_operations"),
+    read("plan_operations"),
     read("get_history"),
     read("get_undo_redo_state"),
     read("get_task_status"),
@@ -298,7 +299,7 @@ mod tests {
 
     #[test]
     fn registry_is_complete_unique_and_uses_known_scopes() {
-        assert_eq!(all_operations().len(), 125);
+        assert_eq!(all_operations().len(), 126);
         let mut names = std::collections::BTreeSet::new();
         for spec in all_operations() {
             assert!(names.insert(spec.name), "duplicate operation {}", spec.name);

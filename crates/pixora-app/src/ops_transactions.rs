@@ -12,8 +12,11 @@ use crate::app::{
 use crate::events::EventCategory;
 use crate::mutations;
 use crate::params::{
-    bool_or, field_error, missing, opt_i64, opt_str, parse_history_entry_id, parse_task_id,
-    parse_transaction_id, parse_transaction_ref, req_str,
+    bool_or, field_error, opt_i64, opt_str, parse_history_entry_id, parse_task_id, parse_transaction_id,
+    parse_transaction_ref, req_str,
+};
+use crate::planner::{
+    parse_expected_epoch, parse_expected_state_hash, parse_plan, plan_error, validate_plan_guard, PlanOp,
 };
 use crate::types::{scope, CallOptions, PrincipalKind, TaskRecord, TaskStatus, TxState};
 
@@ -798,112 +801,6 @@ fn list_tasks(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions) ->
 // apply_operations
 // ----------------------------------------------------------------------
 
-struct PlanOp {
-    op: String,
-    params: JsonValue,
-}
-
-fn parse_plan(app: &PixoraApp, params: &JsonValue) -> CoreResult<Vec<PlanOp>> {
-    let items = match params.get("operations") {
-        Some(JsonValue::Array(items)) => items,
-        Some(_) => return Err(field_error("operations", "operations must be an array")),
-        None => return Err(missing("operations")),
-    };
-    if items.is_empty() {
-        return Err(field_error("operations", "operations must not be empty"));
-    }
-    let max_ops = app.policy.limits.max_plan_operations as usize;
-    if items.len() > max_ops {
-        return Err(CoreError::limit_exceeded(format!(
-            "Plan contains {} operations, limit is {max_ops}",
-            items.len()
-        ))
-        .with_details(JsonValue::object([
-            ("limit", (max_ops as u64).into()),
-            ("actual", (items.len() as u64).into()),
-        ])));
-    }
-    let mut plan = Vec::with_capacity(items.len());
-    for (index, item) in items.iter().enumerate() {
-        if item.as_object().is_none() {
-            return Err(field_error(
-                "operations",
-                format!("operations[{index}] must be an object"),
-            ));
-        }
-        let op = item
-            .get("op")
-            .and_then(JsonValue::as_str)
-            .ok_or_else(|| field_error("operations", format!("operations[{index}].op must be a string")))?
-            .to_string();
-        let inner = match item.get("params") {
-            None | Some(JsonValue::Null) => JsonValue::empty_object(),
-            Some(value @ JsonValue::Object(_)) => value.clone(),
-            Some(_) => {
-                return Err(field_error(
-                    "operations",
-                    format!("operations[{index}].params must be an object"),
-                ));
-            }
-        };
-        for forbidden in [
-            "document_id",
-            "transaction_id",
-            "expected_revision",
-            "idempotency_key",
-            "context_id",
-        ] {
-            if inner.get(forbidden).is_some() && !inner.get(forbidden).is_some_and(JsonValue::is_null) {
-                return Err(field_error(
-                    forbidden,
-                    format!("operations[{index}].params must not contain '{forbidden}'"),
-                )
-                .with_details(JsonValue::object([
-                    ("operation_index", index.into()),
-                    ("field", forbidden.into()),
-                ])));
-            }
-        }
-        if !mutations::is_mutation_op(&op) {
-            let error = CoreError::new(
-                ErrorCode::UnsupportedOperation,
-                format!("Operation '{op}' is not allowed inside apply_operations"),
-            )
-            .with_details(JsonValue::object([
-                ("operation_index", index.into()),
-                ("op", op.clone().into()),
-            ]));
-            return Err(error);
-        }
-        plan.push(PlanOp { op, params: inner });
-    }
-    Ok(plan)
-}
-
-fn plan_error(error: CoreError, index: usize, completed: usize, op: &str, doc_id: &DocumentId) -> CoreError {
-    let details = error.details.clone().unwrap_or_else(JsonValue::empty_object);
-    let mut details = match details {
-        JsonValue::Object(map) => JsonValue::Object(map),
-        _ => JsonValue::empty_object(),
-    };
-    details.insert("operation_index", index as u64);
-    details.insert("completed_count", completed as u64);
-    details.insert("rolled_back", true);
-    details.insert("op", op.to_string());
-    details.insert("document_id", doc_id.as_str().to_string());
-    let mut error = CoreError {
-        details: Some(details),
-        ..error
-    };
-    if matches!(
-        error.code,
-        ErrorCode::RevisionConflict | ErrorCode::WriteLeaseHeld
-    ) {
-        error.retryable = true;
-    }
-    error
-}
-
 fn insert_result_fields(data: &mut JsonValue, revision: u64, undo_entry_id: Option<&HistoryEntryId>) {
     if let Some(obj) = data.as_object_mut() {
         obj.insert("revision".to_string(), revision.into());
@@ -920,7 +817,7 @@ fn apply_operations(app: &mut PixoraApp, params: &JsonValue, options: &CallOptio
     if !app.documents.contains_key(&doc_id) {
         return Err(document_not_found(&doc_id));
     }
-    let plan = parse_plan(app, params)?;
+    let plan = parse_plan(&app.policy, params)?;
     let atomic = bool_or(params, "atomic", true)?;
     let stop_on_error = bool_or(params, "stop_on_error", true)?;
     let background = bool_or(params, "background", false)?;
@@ -928,6 +825,17 @@ fn apply_operations(app: &mut PixoraApp, params: &JsonValue, options: &CallOptio
     let tx_id = app.combine_tx_id(params, options)?;
     let context_id = app.combine_context_id(params, options)?;
     let expected = PixoraApp::combine_expected_revision(params, options)?;
+    let expected_epoch = parse_expected_epoch(params)?;
+    let expected_state_hash = parse_expected_state_hash(params)?;
+    validate_plan_guard(
+        app,
+        &doc_id,
+        tx_id.as_ref(),
+        &options.principal,
+        expected,
+        expected_epoch.as_ref(),
+        expected_state_hash.as_deref(),
+    )?;
     if !atomic && tx_id.is_some() {
         return Err(field_error(
             "atomic",

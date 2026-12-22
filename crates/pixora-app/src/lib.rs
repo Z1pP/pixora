@@ -45,6 +45,7 @@ mod ops_render;
 mod ops_tools;
 mod ops_transactions;
 mod params;
+mod planner;
 mod preview;
 mod recovery;
 mod support;

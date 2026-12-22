@@ -18,7 +18,7 @@ fn audit_flag(record: &JsonValue) -> &str {
 fn registry_gate_and_audit_access_are_fail_closed() {
     let mut t = test_app();
     let operations = all_operations();
-    assert_eq!(operations.len(), 125);
+    assert_eq!(operations.len(), 126);
     assert_eq!(
         operations
             .iter()

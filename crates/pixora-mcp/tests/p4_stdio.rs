@@ -214,7 +214,7 @@ fn stdio_vertical_slice_roundtrip_and_stderr_logs() {
     assert!(b(result, "capabilities.resources.listChanged"));
     assert!(!s(result, "instructions").is_empty());
 
-    // tools/list: paginate through the 67-tool catalog.
+    // tools/list: paginate through the 68-tool catalog.
     let mut tool_names: Vec<String> = Vec::new();
     let mut cursor: Option<String> = None;
     let mut list_id = 2i64;
@@ -244,7 +244,7 @@ fn stdio_vertical_slice_roundtrip_and_stderr_logs() {
             break;
         }
     }
-    assert_eq!(tool_names.len(), 67);
+    assert_eq!(tool_names.len(), 68);
     assert_eq!(tool_names[0], "create_document");
     for expected in [
         "draw_pixel",
@@ -769,6 +769,7 @@ fn stdio_cli_contract_and_read_only_process() {
             "get_document_changes",
             "get_image_diff",
             "inspect_region",
+            "plan_operations",
             "get_history",
             "get_task_status"
         ]
