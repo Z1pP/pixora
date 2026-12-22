@@ -39,7 +39,7 @@ Pixora проектируется под **актуальную stateless-рев
 | **Per-request `_meta`**: каждый запрос несёт `io.modelcontextprotocol/protocolVersion`, `clientInfo`, `clientCapabilities` | Версия и capabilities определяются для каждого запроса; сервер проверяет поддержку версии и не полагается на ранее установленную «сессию» |
 | **`server/discover` обязателен** | Клиент узнаёт поддерживаемые версии, capabilities, расширения (Tasks) и `serverInfo` до любых вызовов |
 | **`tools/list` → `tools/call`** (`resultType:"complete"`, `content`, `structuredContent`, `isError`), пагинация (`cursor`/`nextCursor`), `ttlMs`, `cacheScope` | Каталог 59 инструментов (55 из ТЗ + 4 вспомогательных), пагинация, кэширование списка; структурированный результат в `structuredContent` + текстовая копия JSON в `content` |
-| **`resources/*`, `prompts/*`** | Read-only ресурсы документа и 6 промптов-сценариев (`15_MCP_RESOURCES_PROMPTS.md`) |
+| **`resources/*`, `prompts/*`** | Read-only ресурсы документа (включая AI-контекст `context`) и 8 промптов-сценариев (`15_MCP_RESOURCES_PROMPTS.md`) |
 | **`subscriptions/listen`** — долгоживущий поток уведомлений (SSE для HTTP или сообщения в stdio), фильтр типов уведомлений, подтверждение `notifications/subscriptions/acknowledged` первым сообщением, `subscriptionId` = JSON-RPC id запроса `subscriptions/listen` в `_meta["io.modelcontextprotocol/subscriptionId"]`; сервер **не должен** слать незапрошенные типы | Уведомления `notifications/resources/updated`, `notifications/resources/list_changed`, `notifications/tools/list_changed`, `notifications/tasks` (extension) — только в рамках открытых подписок |
 | **`notifications/progress`** с `progressToken` из `_meta` запроса | Прогресс долгих вызовов в рамках одного запроса (экспорт, большой план); межвызовный прогресс — через Tasks |
 | **Отмена**: `notifications/cancelled` для in-flight запросов; закрытие SSE-потока запроса = отмена; `notifications/cancelled` от сервера — только для закрытия `subscriptions/listen` | Отмена кооперативная: CancelToken в API → откат незакоммиченной транзакции/остановка экспорта |
@@ -149,7 +149,7 @@ pixora-mcp
 ├── catalog/
 │   ├── ToolRegistry              (59 инструментов: name/title/description/inputSchema/outputSchema/annotations/handler)
 │   ├── ResourceProviders         (pixora://document/... , pixora://artifacts/... )
-│   └── PromptProviders           (6 промптов)
+│   └── PromptProviders           (8 промптов)
 ├── handlers/
 │   ├── DocumentHandlers, LayerHandlers, DrawingHandlers, SelectionHandlers,
 │   ├── AnimationHandlers, PaletteHandlers, HistoryHandlers, ExportHandlers,
@@ -558,6 +558,17 @@ pixora-mcp
 - **Профили (68 инструментов):** `viewer` — 19, `artist`/`editor` — 68, `exporter` — 24, `admin` — 68, read-only — 19. `plan_operations` доступен viewer/read-only как read-only планировщик; destructive-шаги внутри плана требуют удовлетворения confirmation policy.
 - **Attached RPC:** `plan_operations` входит в `TWO_PHASE_OPERATIONS`; `attached_rpc.rs` отпускает `Mutex<DesktopApp>` на Phase B.
 - **Instructions:** добавлен workflow «batch edits: `plan_operations` → проверить `impact`/`preview` → `apply_operations` с `expected_revision`/`expected_revision_epoch`/`expected_state_hash` из плана».
+
+---
+
+## 17. MCP resources/prompts AI Context (Stage 6)
+
+- **`context` resource:** `pixora://documents/{document_id}/context` и алиас `pixora://document/current/context` (JSON, `documents:read`) — тонкая обёртка над `get_document_context`: возвращает компактный снимок facts/advisory `analysis`/`budget` с `resource:"context"` и `resolved_uri`; query-параметры `detail=summary|standard|full`, `token_budget=<int>`, `sections=<comma-separated>` валидируются адаптером (неизвестные/дубликаты/неизвестные секции → `INVALID_URI`; диапазон `token_budget` проверяет приложение → `INVALID_ARGUMENT`). `_meta` содержит `document_id/revision/revision_epoch/state_hash/context_seq/staged/resolved_from?`; `ttlMs: 5000`, `cacheScope:"private"`. Staged-overlay в ресурсе не виден (только инструмент с `transaction_id`).
+- **Шаблоны/список:** `resources/templates/list` — 9 шаблонов (добавлен `pixora://documents/{document_id}/context{?detail,token_budget,sections}`); `resources/list` — 8 явных ресурсов на документ (+`/context`) и 7 alias’ов (+`current/context`).
+- **Уведомления:** подписки на explicit/alias/query URI контекста получают `notifications/resources/updated` по существующим событиям `DocumentCommitted`/`UndoRedoApplied`/`TransactionCommitted` (коалесцируются в `poll_subscriptions`); staged-изменения до commit уведомлений не порождают.
+- **Промпты:** добавлены `plan_and_apply_edit` (AI context → `plan_operations` → guard-`apply_operations` → визуальная проверка; обработка `REVISION_CONFLICT`/`resync_required`, confirmation policy для destructive-шагов) и `review_visual_changes` (строго read-only обзор через `get_document_changes`/`get_image_diff`/`inspect_region`/`get_document_preview`); всего 8 промптов. Строки документа — недоверенные данные, `analysis` — advisory; промпты не дают прав и не отключают подтверждения.
+- **Instructions:** упомянуты context resource/query и новые промпты.
+- **Тесты:** `p4_resources` (обновлены счётчики/шаблоны), `p7_catalog` (docs-as-code 15: 9 шаблонов, 8 промптов), `p16_context_resources` (alias/explicit/query, meta/TTL/envelope, ошибки, staged-невидимость, уведомления на commit/undo, валидация/рендер новых промптов).
 
 ---
 

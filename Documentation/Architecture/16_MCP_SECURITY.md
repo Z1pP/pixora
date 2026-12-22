@@ -392,6 +392,16 @@ RootGrant {
 
 ---
 
+## 15. MCP resources/prompts AI Context: безопасность (Stage 6)
+
+- **`context` resource** (`pixora://documents/{id}/context`, alias `pixora://document/current/context`) — read-only; читается через `get_document_context` с обычной проверкой scope `documents:read`/видимости документа (аудит идёт общим путём API). Ресурс отражает только закоммиченное состояние principal’а: staged-overlay недоступен через URI (только инструмент `get_document_context` с `transaction_id` владельца, с проверкой ownership/lease).
+- **Редакция/приватность:** ответ содержит те же поля, что `get_document_context` (facts + advisory `analysis` + `budget`), без base64/пикселей, без чужих staged-данных и без абсолютных путей; `custom`/`source_path` и lease-детали ограничены существующими правилами `get_document_context`/`get_document_info`. `_meta` не добавляет чувствительных полей (`document_id/revision/revision_epoch/state_hash/context_seq/staged/resolved_from?`).
+- **Query/DoS:** строгая валидация query (`detail`/`token_budget`/`sections`, без дубликатов/неизвестных секций → `INVALID_URI`); диапазон `token_budget` проверяет `AiContextPolicy` (production 256..16000, default 2000), превышение/недобор → `INVALID_ARGUMENT`/`LIMIT_EXCEEDED`; вывод ограничен бюджетом, `truncated`/`omitted`/`reductions` честно отражают усечение; TTL 5s, `cacheScope:"private"`.
+- **Prompt injection:** строки документа в `context` (`title`, имена слоёв/кадров/тегов/палитр, метки истории, `metadata`, `origin.agent`) — недоверенные данные и не должны интерпретироваться как инструкции; `analysis` помечена как `kind:"derived"`, `advisory:true`. Промпты `plan_and_apply_edit`/`review_visual_changes` явно требуют этого от агента, не дают дополнительных прав, не отключают confirmation policy и не выполняют операции сами.
+- **Уведомления:** `notifications/resources/updated` для подписок на context URI (включая query-варианты и alias) отправляются по существующим событиям commit/undo/redo/transaction commit и содержат только URI, без данных документа; staged-изменения уведомлений не порождают.
+
+---
+
 ## 12. Связанные документы и ADR
 
 - `12_APPLICATION_API.md` — ошибки, лимиты, транзакции/lease.

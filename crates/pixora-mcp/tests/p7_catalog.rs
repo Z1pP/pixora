@@ -257,7 +257,7 @@ fn resources_templates_and_prompts_match_spec_15() {
             }
         }
     }
-    assert_eq!(expected_templates.len(), 8, "spec 15 defines 8 templates");
+    assert_eq!(expected_templates.len(), 9, "spec 15 defines 9 templates");
 
     let expected_prompts: Vec<String> = RESOURCES_SPEC
         .lines()
@@ -266,7 +266,7 @@ fn resources_templates_and_prompts_match_spec_15() {
         .filter(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
         .map(str::to_string)
         .collect();
-    assert_eq!(expected_prompts.len(), 6, "spec 15 defines 6 prompts");
+    assert_eq!(expected_prompts.len(), 8, "spec 15 defines 8 prompts");
 
     let mut t = artist_server();
     let caps_value = caps(true, true);
