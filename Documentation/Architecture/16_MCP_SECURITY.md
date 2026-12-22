@@ -398,7 +398,16 @@ RootGrant {
 - **Редакция/приватность:** ответ содержит те же поля, что `get_document_context` (facts + advisory `analysis` + `budget`), без base64/пикселей, без чужих staged-данных и без абсолютных путей; `custom`/`source_path` и lease-детали ограничены существующими правилами `get_document_context`/`get_document_info`. `_meta` не добавляет чувствительных полей (`document_id/revision/revision_epoch/state_hash/context_seq/staged/resolved_from?`).
 - **Query/DoS:** строгая валидация query (`detail`/`token_budget`/`sections`, без дубликатов/неизвестных секций → `INVALID_URI`); диапазон `token_budget` проверяет `AiContextPolicy` (production 256..16000, default 2000), превышение/недобор → `INVALID_ARGUMENT`/`LIMIT_EXCEEDED`; вывод ограничен бюджетом, `truncated`/`omitted`/`reductions` честно отражают усечение; TTL 5s, `cacheScope:"private"`.
 - **Prompt injection:** строки документа в `context` (`title`, имена слоёв/кадров/тегов/палитр, метки истории, `metadata`, `origin.agent`) — недоверенные данные и не должны интерпретироваться как инструкции; `analysis` помечена как `kind:"derived"`, `advisory:true`. Промпты `plan_and_apply_edit`/`review_visual_changes` явно требуют этого от агента, не дают дополнительных прав, не отключают confirmation policy и не выполняют операции сами.
-- **Уведомления:** `notifications/resources/updated` для подписок на context URI (включая query-варианты и alias) отправляются по существующим событиям commit/undo/redo/transaction commit и содержат только URI, без данных документа; staged-изменения уведомлений не порождают.
+- **Уведомления:** `notifications/resources/updated` для подписок на context URI (включая query-варианты и alias) отправляются по commit/undo/redo/tx commit, `DocumentSaved`, lease-событиям и `EditingContextChanged` (Stage 8); уведомление содержит только URI и `_meta.subscriptionId`, без данных документа; staged-изменения уведомлений не порождают.
+
+---
+
+## 16. Live-уведомления AI Context и lease-события: безопасность (Stage 8)
+
+- **Безопасный payload события:** `EditingContextChanged` содержит только `{reason}`; цвета FG/BG, `context_id`, `session_id`, `tool_id`, principal и staged-данные не эмитятся. `DocumentLeaseChanged(renewed)` содержит только `holder_kind`/`expires_at` (как существующие lease-события).
+- **Адресность и коалесцирование:** MCP-адаптер классифицирует подписанные URI через `parse_resource_uri`; `EditingContextChanged` уведомляет только context-URI, `TransactionStaged` — никого, `DocumentSaved` — только summary/metadata/history/context/workspace. Повторные события за poll коалесцируются в один `resources/updated` на URI.
+- **Персональность:** event-bus и уведомления ресурсного уровня (по документу/URI), не персональные: изменение editing context любым principal’ом уведомляет подписчиков context-URI этого документа, но уведомление не раскрывает, кто/что изменил; содержимое `context` остаётся персонализированным и редактированным (`documents:read`).
+- **Staged/приватность:** staged-изменения (`TransactionStaged`) не уведомляют committed-ресурсы; чужие `transaction_id` по-прежнему недоступны; `DocumentOpened` уведомляет alias/workspace и `resources/list_changed` без раскрытия содержимого файла; lease/save события уже входили в EventBus и не добавляют новых данных в MCP-уведомления.
 
 ---
 

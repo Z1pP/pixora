@@ -290,7 +290,7 @@ pixora-mcp
 - Для HTTP: `subscriptions/listen` — это POST-запрос, ответ на который — долгоживущий SSE-поток (request-scoped); закрытие потока клиентом = отмена подписки. Для stdio: сообщения идут в общий stdout, демультиплексируются по `subscriptionId`.
 - Сервер может закончить подписку сам (shutdown/политика): отправляет успешный ответ на исходный запрос `subscriptions/listen` (`resultType: "complete"`, `_meta.subscriptionId`) и закрывает поток (graceful closure); при аварийном обрыве клиент переподключается и открывает подписку заново (состояние подписок не переживает переподключение; после переподключения клиент перечитывает ресурсы/список инструментов).
 - **Что мапится из AppHost:**
-  - `notifications/resources/updated {uri}` — когда меняется ресурс (после `DocumentCommitted`, `UndoRedoApplied`, `TransactionCommitted`, `DocumentSaved`, смены активного документа/палитры/слоёв и т.п.) — для URI, на которые есть подписка; коалесцирование по URI в окне (политика), чтобы не заваливать клиента;
+  - `notifications/resources/updated {uri}` — когда меняется ресурс (после `DocumentCommitted`, `UndoRedoApplied`, `TransactionCommitted`, `DocumentSaved`, lease-событий, `EditingContextChanged`, смены активного документа/палитры/слоёв и т.п.) — адресно для URI, на которые есть подписка; коалесцирование по URI за poll, чтобы не заваливать клиента;
   - `notifications/resources/list_changed` — при изменении набора ресурсов principal’а (открыт/закрыт документ, изменён список artifacts);
   - `notifications/tools/list_changed` — при изменении доступного каталога (смена политики/scopes; в v1.0 каталог статичен, уведомление зарезервировано);
   - `notifications/tasks` (Tasks extension) — при изменении статуса задач, на которые подписан клиент;
@@ -578,6 +578,15 @@ pixora-mcp
 - **E2E-покрытие:** `pixora-mcp/tests/p17_ai_context_e2e.rs` (in-memory workflow с prompt/context/plan/preview/apply/diff/inspect/undo/redo, fault injection с UI lease/takeover, `resync_required`, malformed query, loopback HTTP), `p4_stdio.rs` (+1 stdio-тест реального бинаря), `pixora-desktop/tests/p15_attached_ai_workflow.rs` (shared Desktop AppHost, параллельные reader-клиенты во время commit, admin/editor lease-конфликт и takeover), `pixora-app/tests/p16_ai_context_acceptance.rs` (48-кейсовая матрица контекста, malformed plan/guard matrix без побочных эффектов, истёкшие транзакции, двухфазная `Send`-изоляция в потоках).
 - **Benchmarks:** `pixora-app/tests/p16_ai_context_benchmarks.rs` — ручной ignored smoke-benchmark (128×128, 4 слоя/4 кадра) для context/delta/planner/inspect_region/historical image diff; числа и ограничения — в `STAGE7_AI_CONTEXT_HARDENING_REPORT.md`.
 - **Матрица/отчёт:** `STAGE7_AI_CONTEXT_ACCEPTANCE_MATRIX.md` (A01–A13), `STAGE7_AI_CONTEXT_HARDENING_SPEC.md`, `STAGE7_AI_CONTEXT_HARDENING_REPORT.md`.
+
+---
+
+## 19. Live-уведомления AI Context и lease-события (Stage 8)
+
+- **AppHost:** добавлено аддитивное событие `EditingContextChanged` (Document, payload `{reason}`) для `create_context`/`update_context`/`set_foreground_color`/`set_background_color`/`begin_tool_session`/`tool_end`/`tool_cancel`; `renew_transaction` эмитит `DocumentLeaseChanged(renewed:true, expires_at)`. Payload не содержит цветов/context_id/session_id/tool_id/principal; `tool_pointer`/playback/`apply_view_intent` только меняют `context_seq` (TTL 5s fallback).
+- **MCP `poll_subscriptions`:** адресный матчинг по `ResourceKind`: полные doc-события → все doc-ресурсы + alias + workspace; `DocumentSaved` → summary/metadata/history/context/workspace; lease-события → summary/context/workspace; `EditingContextChanged` → только context; `DocumentOpened` → `resources/list_changed` + alias/workspace; `TransactionStaged` → никому; `ArtifactCreated` → artifact id + workspace + list_changed. Уведомления коалесцируются в `BTreeSet` URI за poll и не содержат данных события.
+- **Тесты:** `pixora-app/tests/p17_context_events.rs` (2), `pixora-mcp/tests/p18_context_notifications.rs` (3); регрессия `p4_resources`/`p16_context_resources`/`p17_ai_context_e2e`.
+- **Контракт:** 68 инструментов, 126 операций, 9 шаблонов, 8 промптов; новых зависимостей/`unsafe` нет.
 
 ---
 

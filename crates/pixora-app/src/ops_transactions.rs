@@ -128,6 +128,7 @@ fn renew_transaction(
     let max_lifetime = app.policy.transactions.max_lifetime_ms;
     let t_policy = app.policy.transactions.clone();
     let ttl_param = opt_i64(params, "ttl_ms")?;
+    let holder_kind = record.holder_kind.as_str();
     let doc_id = record.document_id.clone();
     let doc = app.doc_mut(&doc_id)?;
     let Some(active) = doc.active.as_mut().filter(|a| a.id == tx_id) else {
@@ -171,6 +172,20 @@ fn renew_transaction(
         record.expires_at_ms = expires_at;
     }
     app.bump_context_seq();
+    app.events.emit(
+        "DocumentLeaseChanged",
+        EventCategory::Document,
+        now,
+        Some(doc_id.clone()),
+        Some(base_revision),
+        Some(tx_id.clone()),
+        None,
+        JsonValue::object([
+            ("holder_kind", holder_kind.into()),
+            ("renewed", true.into()),
+            ("expires_at", expires_at.into()),
+        ]),
+    );
     Ok(JsonValue::object([
         ("transaction_id", tx_id.as_str().to_string().into()),
         ("document_id", doc_id.as_str().to_string().into()),

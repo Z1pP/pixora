@@ -749,6 +749,7 @@ fn create_context(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions
     let id = ctx.id.clone();
     app.contexts.insert(id.clone(), ctx);
     app.bump_context_seq();
+    app.emit_context_changed(&doc_id, "context_created");
     Ok(JsonValue::object([
         ("context_id", id.as_str().to_string().into()),
         ("context", context_value),
@@ -870,6 +871,7 @@ fn update_context(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions
     let expires_at = updated.expires_at_ms;
     app.contexts.insert(context_id.clone(), updated);
     app.bump_context_seq();
+    app.emit_context_changed(&doc_id, "context_updated");
     Ok(JsonValue::object([
         ("context_id", context_id.as_str().to_string().into()),
         ("document_id", doc_id.as_str().to_string().into()),
@@ -928,6 +930,14 @@ pub(crate) fn context_color_update(
     updated.expires_at_ms = app.now_ms() + app.policy.context.ttl_ms;
     app.contexts.insert(ctx.id.clone(), updated);
     app.bump_context_seq();
+    app.emit_context_changed(
+        &doc_id,
+        if foreground {
+            "foreground_changed"
+        } else {
+            "background_changed"
+        },
+    );
     Ok(JsonValue::object([
         ("context_id", ctx.id.as_str().to_string().into()),
         ("document_id", doc_id.as_str().to_string().into()),

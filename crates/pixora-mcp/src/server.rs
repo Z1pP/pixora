@@ -23,6 +23,7 @@ use crate::jsonrpc::{
     CATALOG_VERSION, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND,
     PARSE_ERROR, SERVER_ERROR, SERVER_NAME, SERVER_VERSION, SUPPORTED_PROTOCOL_VERSIONS,
 };
+use crate::resources::{parse_resource_uri, ResourceKind, ResourceTarget};
 use crate::schema;
 use crate::util::{decode_cursor, encode_cursor, iso8601_ms};
 
@@ -2434,6 +2435,11 @@ impl McpServer {
                     updated.insert(uri.clone());
                 }
             }
+            let classified: Vec<(String, Option<ResourceTarget>)> = subscription
+                .resource_subscriptions
+                .iter()
+                .map(|uri| (uri.clone(), parse_resource_uri(uri).ok()))
+                .collect();
             for event in &events {
                 let event_type = event.get("type").and_then(JsonValue::as_str).unwrap_or("");
                 let event_doc = event.get("document_id").and_then(JsonValue::as_str);
@@ -2441,46 +2447,11 @@ impl McpServer {
                     .get("data")
                     .and_then(|data| data.get("artifact_id"))
                     .and_then(JsonValue::as_str);
-                let doc_or_list_event = matches!(
-                    event_type,
-                    "DocumentCreated"
-                        | "DocumentClosed"
-                        | "DocumentCommitted"
-                        | "UndoRedoApplied"
-                        | "TransactionCommitted"
-                );
-                if subscription.resources_list_changed
-                    && matches!(
-                        event_type,
-                        "DocumentCreated" | "DocumentClosed" | "ArtifactCreated"
-                    )
-                {
+                if subscription.resources_list_changed && event_changes_resource_list(event_type) {
                     list_changed = true;
                 }
-                for uri in &subscription.resource_subscriptions {
-                    let alias_match = uri.starts_with("pixora://document/current") && doc_or_list_event;
-                    let explicit_match = if let Some(rest) = uri.strip_prefix("pixora://documents/") {
-                        let doc_part = rest.split('/').next().unwrap_or("");
-                        doc_or_list_event && event_doc == Some(doc_part)
-                    } else {
-                        false
-                    };
-                    let workspace_match = uri == "pixora://workspace/documents"
-                        && matches!(
-                            event_type,
-                            "DocumentCreated"
-                                | "DocumentClosed"
-                                | "DocumentCommitted"
-                                | "UndoRedoApplied"
-                                | "TransactionCommitted"
-                                | "ArtifactCreated"
-                        );
-                    let artifact_match = if let Some(rest) = uri.strip_prefix("pixora://artifacts/") {
-                        event_type == "ArtifactCreated" && artifact_id == Some(rest)
-                    } else {
-                        false
-                    };
-                    if alias_match || explicit_match || workspace_match || artifact_match {
+                for (uri, target) in &classified {
+                    if subscription_event_matches(event_type, event_doc, artifact_id, target.as_ref()) {
                         updated.insert(uri.clone());
                     }
                 }
@@ -2503,6 +2474,70 @@ impl McpServer {
             }
         }
         outputs
+    }
+}
+
+fn event_changes_resource_list(event_type: &str) -> bool {
+    matches!(
+        event_type,
+        "DocumentCreated" | "DocumentOpened" | "DocumentClosed" | "ArtifactCreated"
+    )
+}
+
+fn subscription_event_matches(
+    event_type: &str,
+    event_doc: Option<&str>,
+    artifact_id: Option<&str>,
+    target: Option<&ResourceTarget>,
+) -> bool {
+    let Some(target) = target else {
+        return false;
+    };
+    // Staged overlay mutations never invalidate committed resources.
+    if event_type == "TransactionStaged" {
+        return false;
+    }
+    let full_doc_event = matches!(
+        event_type,
+        "DocumentCreated"
+            | "DocumentOpened"
+            | "DocumentClosed"
+            | "DocumentCommitted"
+            | "UndoRedoApplied"
+            | "TransactionCommitted"
+    );
+    let lease_event = matches!(
+        event_type,
+        "TransactionStarted"
+            | "TransactionRolledBack"
+            | "TransactionLeaseRevoked"
+            | "TransactionExpired"
+            | "DocumentLeaseChanged"
+    );
+    let saved_event = event_type == "DocumentSaved";
+    let context_event = event_type == "EditingContextChanged";
+    match target {
+        ResourceTarget::WorkspaceDocuments => {
+            full_doc_event || lease_event || saved_event || event_type == "ArtifactCreated"
+        }
+        ResourceTarget::Artifact(id) => event_type == "ArtifactCreated" && artifact_id == Some(id.as_str()),
+        ResourceTarget::Document {
+            doc, kind, is_alias, ..
+        } => {
+            let doc_matches = *is_alias || event_doc == Some(doc.as_str());
+            if !doc_matches {
+                return false;
+            }
+            match kind {
+                ResourceKind::Summary => full_doc_event || lease_event || saved_event,
+                ResourceKind::Layers
+                | ResourceKind::Timeline
+                | ResourceKind::Palette
+                | ResourceKind::Preview => full_doc_event,
+                ResourceKind::Metadata | ResourceKind::History => full_doc_event || saved_event,
+                ResourceKind::Context => full_doc_event || lease_event || saved_event || context_event,
+            }
+        }
     }
 }
 

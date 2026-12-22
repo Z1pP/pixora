@@ -36,7 +36,7 @@ fn failure_from_envelope(envelope: &JsonValue) -> ApiFailure {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ResourceKind {
+pub(crate) enum ResourceKind {
     Summary,
     Layers,
     Timeline,
@@ -48,7 +48,7 @@ enum ResourceKind {
 }
 
 #[derive(Clone, Debug)]
-enum ResourceTarget {
+pub(crate) enum ResourceTarget {
     WorkspaceDocuments,
     Artifact(String),
     Document {
@@ -72,7 +72,7 @@ fn parse_kind(segment: &str, allow_history: bool) -> Result<ResourceKind, String
     }
 }
 
-fn parse_resource_uri(uri: &str) -> Result<ResourceTarget, String> {
+pub(crate) fn parse_resource_uri(uri: &str) -> Result<ResourceTarget, String> {
     let Some(rest) = uri.strip_prefix("pixora://") else {
         return Err("unsupported URI scheme".into());
     };
