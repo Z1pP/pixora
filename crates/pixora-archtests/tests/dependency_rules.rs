@@ -435,8 +435,8 @@ fn desktop_crate_depends_only_on_app_observability_and_testkit() {
         .collect();
     assert_eq!(
         normal,
-        BTreeSet::from(["pixora-app", "pixora-observability"]),
-        "pixora-desktop normal dependencies must be exactly pixora-app and pixora-observability"
+        BTreeSet::from(["pixora-app", "pixora-observability", "pixora-platform"]),
+        "pixora-desktop normal dependencies must be exactly pixora-app, pixora-observability and pixora-platform"
     );
     for dep in &desktop.dependencies {
         assert!(
@@ -516,8 +516,8 @@ fn mcp_crate_depends_only_on_app_observability_and_testkit() {
         .collect();
     assert_eq!(
         normal,
-        BTreeSet::from(["pixora-app", "pixora-observability"]),
-        "pixora-mcp normal dependencies must be exactly pixora-app and pixora-observability"
+        BTreeSet::from(["pixora-app", "pixora-observability", "pixora-platform"]),
+        "pixora-mcp normal dependencies must be exactly pixora-app, pixora-observability and pixora-platform"
     );
     for dep in &mcp.dependencies {
         assert!(

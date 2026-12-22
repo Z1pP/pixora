@@ -15,13 +15,13 @@ const USAGE: &str = "\
 pixora-mcp - Pixora MCP adapter (MCP 2026-07-28, stdio + loopback HTTP)
 
 USAGE:
-    pixora-mcp --transport stdio [--headless] [--profile <viewer|artist|exporter>]
+    pixora-mcp --transport stdio [--headless] [--profile <viewer|editor|exporter|admin|artist>]
                [--read-only] [--workspace <dir>] [--log-level <debug|info|warn|error>]
     pixora-mcp --transport stdio --attach <instance-id|auto|discovery.json>
-               [--profile <viewer|artist|exporter>] [--read-only]
+               [--profile <viewer|editor|exporter|admin|artist>] [--read-only]
                [--log-level <debug|info|warn|error>]
     pixora-mcp --transport http [--bind <127.0.0.1|[::1]>] [--port <0..65535>] [--headless]
-               [--profile <viewer|artist|exporter>] [--read-only] [--workspace <dir>]
+               [--profile <viewer|editor|exporter|admin|artist>] [--read-only] [--workspace <dir>]
                [--log-level <debug|info|warn|error>]
 
 OPTIONS:
@@ -34,7 +34,9 @@ OPTIONS:
                               not running yet the server still starts and reconnects
                               automatically on later tool calls.
     --instance <instance>     Alias of --attach.
-    --profile <name>          Launch profile: viewer (read-only), artist (default), exporter (read/export).
+    --profile <name>          Launch profile: viewer (read-only), editor (read/create/write/export),
+                              exporter (read/export), admin (full MCP capability);
+                              artist is a legacy alias for editor and remains the default name.
     --read-only               Narrow the selected profile to read-only scopes.
     --workspace <dir>         Configure a writable workspace root for file operations.
     --bind <addr>             Loopback bind address for HTTP (default: 127.0.0.1).
@@ -232,7 +234,7 @@ enum PreparedBackend {
 
 fn prepare_backend(config: &ServerConfig, attach: Option<&str>) -> Result<PreparedBackend, String> {
     match attach {
-        Some(reference) => AttachedClient::lazy(reference)
+        Some(reference) => AttachedClient::lazy_with_profile(reference, config.profile.capability_name())
             .map(|client| PreparedBackend::Attached(Box::new(client)))
             .map_err(|error| format!("Cannot attach to Pixora Desktop: {error}")),
         None => build_app(config).map(|app| PreparedBackend::Local(Box::new(app))),

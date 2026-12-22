@@ -1542,6 +1542,7 @@ version = "0.1.0"
 dependencies = [
  "pixora-app",
  "pixora-observability",
+ "pixora-platform",
  "pixora-testkit",
 ]
 
@@ -1551,6 +1552,7 @@ version = "0.1.0"
 dependencies = [
  "pixora-app",
  "pixora-observability",
+ "pixora-platform",
  "pixora-testkit",
 ]
 
@@ -1560,6 +1562,10 @@ version = "0.1.0"
 dependencies = [
  "pixora-core",
 ]
+
+[[package]]
+name = "pixora-platform"
+version = "0.1.0"
 
 [[package]]
 name = "pixora-testkit"
