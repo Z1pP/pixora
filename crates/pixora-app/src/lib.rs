@@ -29,6 +29,7 @@
 
 mod app;
 pub mod base64;
+mod context;
 mod events;
 mod files;
 mod mutations;
@@ -44,8 +45,10 @@ mod ops_render;
 mod ops_tools;
 mod ops_transactions;
 mod params;
+mod preview;
 mod recovery;
 mod support;
+mod two_phase;
 mod types;
 
 pub use app::{PixoraApp, AUDIT_LOG_CAPACITY};
@@ -61,6 +64,10 @@ pub use pixora_core::util::{
     PaletteId, TagId, TaskId, ToJson, TransactionId,
 };
 pub use support::{base64_decode as decode_base64, base64_encode as encode_base64, encode_png_rgba};
+pub use two_phase::{
+    is_two_phase_operation, PendingImage, PendingImageTarget, PreparedData, PreparedOperation,
+    PreparedOutcome, TWO_PHASE_OPERATIONS,
+};
 pub use types::{
     all_scopes, scope, Artifact, AuditEvent, AuditRecord, CallOptions, EditingContext, OriginMeta, Principal,
     PrincipalKind, TaskRecord, TaskStatus, TxState,

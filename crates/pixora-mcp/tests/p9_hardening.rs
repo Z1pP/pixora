@@ -53,7 +53,7 @@ fn tools_list_cache_serves_identical_pages_and_rejects_stale_cursors() {
             .get("tools")
             .and_then(JsonValue::as_array)
             .map(|tools| tools.len()),
-        Some(13)
+        Some(17)
     );
     for id in 11..14 {
         let again = send(

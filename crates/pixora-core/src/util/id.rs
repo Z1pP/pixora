@@ -44,11 +44,13 @@ pub enum IdKind {
     HistoryEntry,
     /// Request correlation id (`req_`).
     Request,
+    /// History generation / revision epoch (`ep_`).
+    HistoryEpoch,
 }
 
 impl IdKind {
     /// All identifier kinds.
-    pub const ALL: [IdKind; 15] = [
+    pub const ALL: [IdKind; 16] = [
         IdKind::Document,
         IdKind::Layer,
         IdKind::Frame,
@@ -64,6 +66,7 @@ impl IdKind {
         IdKind::Checkpoint,
         IdKind::HistoryEntry,
         IdKind::Request,
+        IdKind::HistoryEpoch,
     ];
 
     /// Canonical prefix, including the trailing underscore.
@@ -84,6 +87,7 @@ impl IdKind {
             IdKind::Checkpoint => "chk_",
             IdKind::HistoryEntry => "undo_",
             IdKind::Request => "req_",
+            IdKind::HistoryEpoch => "ep_",
         }
     }
 
@@ -105,6 +109,7 @@ impl IdKind {
             IdKind::Checkpoint => "checkpoint",
             IdKind::HistoryEntry => "history entry",
             IdKind::Request => "request",
+            IdKind::HistoryEpoch => "history epoch",
         }
     }
 }
@@ -317,6 +322,11 @@ define_id!(
     /// Request correlation identifier (`req_...`).
     RequestId,
     IdKind::Request
+);
+define_id!(
+    /// History generation / revision epoch identifier (`ep_...`).
+    HistoryEpochId,
+    IdKind::HistoryEpoch
 );
 
 /// Document selector accepted by API/MCP operations: an explicit ID or the

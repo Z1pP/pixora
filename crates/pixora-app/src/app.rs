@@ -32,7 +32,7 @@ use crate::types::{
     scope, Artifact, AuditEvent, AuditRecord, CallOptions, EditingContext, OriginMeta, Principal,
     PrincipalKind, TxState,
 };
-use crate::{mutations, ops_document, ops_events, ops_preview, ops_query, ops_tools, ops_transactions};
+use crate::{mutations, ops_document, ops_events, ops_query, ops_tools, ops_transactions};
 
 /// Maximum retained audit records (oldest records are dropped first).
 pub const AUDIT_LOG_CAPACITY: usize = 10_000;
@@ -158,6 +158,7 @@ pub struct PixoraApp {
     pub(crate) events: EventBus,
     pub(crate) audit: Vec<AuditRecord>,
     pub(crate) active_document_id: Option<DocumentId>,
+    pub(crate) context_seq: u64,
     pub(crate) next_audit_seq: u64,
     pub(crate) workspace_roots: Vec<crate::files::WorkspaceRoot>,
     pub(crate) recovery: Option<crate::recovery::RecoveryJournal>,
@@ -264,6 +265,7 @@ impl PixoraApp {
             events: EventBus::new(event_log_capacity),
             audit: Vec::new(),
             active_document_id: None,
+            context_seq: 0,
             next_audit_seq: 1,
             workspace_roots: Vec::new(),
             recovery: None,
@@ -363,6 +365,16 @@ impl PixoraApp {
         self.clock.now_unix_ms()
     }
 
+    /// Monotonic version of ephemeral AppHost state observed by AI Context API.
+    pub fn context_seq(&self) -> u64 {
+        self.context_seq
+    }
+
+    /// Increments the ephemeral state version.
+    pub(crate) fn bump_context_seq(&mut self) {
+        self.context_seq = self.context_seq.saturating_add(1);
+    }
+
     /// Audit trail snapshot (oldest first).
     pub fn audit_records(&self) -> &[AuditRecord] {
         &self.audit
@@ -385,6 +397,11 @@ impl PixoraApp {
     /// Executes one Application API operation and returns a `ResultEnvelope`
     /// or `ErrorEnvelope` as JSON.
     pub fn execute(&mut self, operation: &str, params: JsonValue, options: &CallOptions) -> JsonValue {
+        if crate::two_phase::is_two_phase_operation(operation) {
+            let prepared = self.prepare_operation(operation, params, options);
+            let outcome = prepared.run();
+            return self.finish_operation(prepared, outcome);
+        }
         self.housekeeping();
         let started_ms = self.now_ms();
         let args_digest = sha256_hex(params.to_json_string().as_bytes());
@@ -468,7 +485,7 @@ impl PixoraApp {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn push_api_audit(
+    pub(crate) fn push_api_audit(
         &mut self,
         operation: &str,
         options: &CallOptions,
@@ -579,7 +596,7 @@ impl PixoraApp {
         });
     }
 
-    fn check_idempotency(
+    pub(crate) fn check_idempotency(
         &mut self,
         operation: &str,
         params: &JsonValue,
@@ -714,9 +731,6 @@ impl PixoraApp {
                 | "list_artifacts"
         ) {
             return ops_query::dispatch(self, operation, params, options);
-        }
-        if matches!(operation, "get_document_preview" | "render_preview") {
-            return ops_preview::document_preview(self, params, options);
         }
         if operation == "get_render_tiles" {
             return crate::ops_render::dispatch(self, operation, params, options);
@@ -925,6 +939,7 @@ impl PixoraApp {
             };
             if ctx.expires_at_ms <= now {
                 self.contexts.remove(cid);
+                self.bump_context_seq();
                 return Err(
                     CoreError::new(ErrorCode::ContextNotFound, format!("Context {cid} has expired"))
                         .with_details(JsonValue::object([
@@ -963,8 +978,12 @@ impl PixoraApp {
                 if ctx.expires_at_ms > now {
                     return Ok(ctx.clone());
                 }
+                self.contexts.remove(&cid);
+                self.default_contexts.remove(&key);
+                self.bump_context_seq();
+            } else {
+                self.default_contexts.remove(&key);
             }
-            self.contexts.remove(&cid);
         }
         let Some(entry) = self.documents.get(doc_id) else {
             return Err(document_not_found(doc_id));
@@ -988,6 +1007,7 @@ impl PixoraApp {
         };
         self.contexts.insert(id.clone(), ctx.clone());
         self.default_contexts.insert(key, id);
+        self.bump_context_seq();
         Ok(ctx)
     }
 
@@ -1285,6 +1305,7 @@ impl PixoraApp {
                     record.state = new_state;
                     record.expires_at_ms = renewed_expiry;
                 }
+                self.bump_context_seq();
                 // Emit a staged event after the document borrow ends.
                 let ts = self.now_ms();
                 self.events.emit(
@@ -1311,6 +1332,7 @@ impl PixoraApp {
                 if let Some(record) = self.transactions.get_mut(tx_id) {
                     record.state = TxState::Failed;
                 }
+                self.bump_context_seq();
                 Err(error)
             }
         }
@@ -1518,6 +1540,7 @@ impl PixoraApp {
                 ("holder_kind", principal.kind.as_str().into()),
             ]),
         );
+        self.bump_context_seq();
         self.events.emit(
             "DocumentLeaseChanged",
             EventCategory::Document,
@@ -1783,6 +1806,7 @@ impl PixoraApp {
         if !outcome.no_change {
             crate::recovery::after_mutation(self, &doc_id);
         }
+        self.bump_context_seq();
         Ok(data)
     }
 
@@ -1835,6 +1859,7 @@ impl PixoraApp {
             }
             TxState::RolledBack | TxState::Expired => {
                 // Idempotent success for already rolled-back/expired records.
+                self.bump_context_seq();
                 return Ok(JsonValue::object([
                     ("document_id", doc_id.as_str().to_string().into()),
                     ("transaction_id", tx_id.as_str().to_string().into()),
@@ -1881,6 +1906,7 @@ impl PixoraApp {
             None,
             JsonValue::object([("holder_kind", JsonValue::Null), ("released", true.into())]),
         );
+        self.bump_context_seq();
         Ok(JsonValue::object([
             ("document_id", doc_id.as_str().to_string().into()),
             ("transaction_id", tx_id.as_str().to_string().into()),
@@ -1969,6 +1995,7 @@ impl PixoraApp {
                 ("reason", "lease_revoked".into()),
             ]),
         );
+        self.bump_context_seq();
         Ok(data)
     }
 
@@ -2015,6 +2042,7 @@ impl PixoraApp {
                 fixes.push((cid.clone(), frame, layer));
             }
         }
+        let had_fixes = !fixes.is_empty();
         for (cid, frame, layer) in fixes {
             if let Some(ctx) = self.contexts.get_mut(&cid) {
                 if frame.is_some() {
@@ -2024,6 +2052,9 @@ impl PixoraApp {
                     ctx.active_layer_id = layer;
                 }
             }
+        }
+        if had_fixes {
+            self.bump_context_seq();
         }
     }
 
@@ -2041,6 +2072,7 @@ impl PixoraApp {
                     .map(|active| (doc_id.clone(), active.id.clone()))
             })
             .collect();
+        let mut ephemeral_changed = !expired.is_empty();
         for (doc_id, tx_id) in expired {
             let revision = self
                 .documents
@@ -2099,13 +2131,23 @@ impl PixoraApp {
             })
             .map(|(id, _)| id.clone())
             .collect();
+        ephemeral_changed |= !expired_contexts.is_empty();
         for cid in expired_contexts {
             self.contexts.remove(&cid);
         }
+        let before_defaults = self.default_contexts.len();
         self.default_contexts
             .retain(|_, cid| self.contexts.contains_key(cid));
+        ephemeral_changed |= self.default_contexts.len() != before_defaults;
+        let before_playbacks = self.playbacks.len();
         self.playbacks.retain(|cid, _| self.contexts.contains_key(cid));
+        ephemeral_changed |= self.playbacks.len() != before_playbacks;
+        let before_views = self.view_states.len();
         self.view_states.retain(|cid, _| self.contexts.contains_key(cid));
+        ephemeral_changed |= self.view_states.len() != before_views;
+        if ephemeral_changed {
+            self.bump_context_seq();
+        }
         // Expire artifacts.
         let expired_artifacts: Vec<pixora_core::util::ArtifactId> = self
             .artifacts
@@ -2130,7 +2172,7 @@ impl PixoraApp {
 // Free helpers
 // ----------------------------------------------------------------------
 
-fn param_id(params: &JsonValue, key: &str) -> Option<String> {
+pub(crate) fn param_id(params: &JsonValue, key: &str) -> Option<String> {
     params
         .get(key)
         .and_then(JsonValue::as_str)
@@ -2138,7 +2180,7 @@ fn param_id(params: &JsonValue, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn extract_id(error: &CoreError, key: &str) -> Option<String> {
+pub(crate) fn extract_id(error: &CoreError, key: &str) -> Option<String> {
     let details = error.details.as_ref()?;
     details
         .get(key)
@@ -2147,7 +2189,7 @@ fn extract_id(error: &CoreError, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn success_envelope(
+pub(crate) fn success_envelope(
     data: &JsonValue,
     request_id: &str,
 ) -> (JsonValue, Option<String>, Option<String>, Option<String>) {
@@ -2211,7 +2253,7 @@ fn success_envelope(
     (envelope, doc, tx, task)
 }
 
-fn error_envelope(error: &CoreError, request_id: &str) -> JsonValue {
+pub(crate) fn error_envelope(error: &CoreError, request_id: &str) -> JsonValue {
     let mut meta = ApiMeta::new().with_request_id(request_id);
     // `ApiMeta` requires the request id only when present.
     meta.request_id = Some(request_id.to_string());
@@ -2374,7 +2416,7 @@ pub(crate) fn topmost_drawable_layer(doc: &Document) -> Option<LayerId> {
         .map(|layer| layer.id.clone())
 }
 
-enum IdemCheck {
+pub(crate) enum IdemCheck {
     New(IdemKey, String),
     Replay(JsonValue),
 }

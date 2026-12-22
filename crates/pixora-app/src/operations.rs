@@ -211,6 +211,10 @@ pub const OPERATIONS: &[OperationSpec] = &[
     write("set_foreground_color"),
     write("set_background_color"),
     read("get_document_preview"),
+    read("get_document_context"),
+    read("get_document_changes"),
+    read("get_image_diff"),
+    read("inspect_region"),
     read("get_render_tiles"),
     read_mut("playback_play"),
     read_mut("playback_pause"),
@@ -294,7 +298,7 @@ mod tests {
 
     #[test]
     fn registry_is_complete_unique_and_uses_known_scopes() {
-        assert_eq!(all_operations().len(), 121);
+        assert_eq!(all_operations().len(), 125);
         let mut names = std::collections::BTreeSet::new();
         for spec in all_operations() {
             assert!(names.insert(spec.name), "duplicate operation {}", spec.name);

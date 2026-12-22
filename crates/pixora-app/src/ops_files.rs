@@ -365,7 +365,9 @@ pub(crate) fn remap_and_publish(
         })?;
     let now = app.now_ms();
     let snapshot = Arc::new(DocumentSnapshot::new(document));
-    let mut engine = HistoryEngine::with_clock(snapshot, (*app.policy).clone(), Arc::clone(&app.clock));
+    let epoch = app.ids.next_history_epoch_id();
+    let mut engine =
+        HistoryEngine::with_clock_and_epoch(snapshot, (*app.policy).clone(), Arc::clone(&app.clock), epoch);
     engine.mark_saved();
     let width = engine.snapshot().document().sprite.canvas.width;
     let height = engine.snapshot().document().sprite.canvas.height;
@@ -392,6 +394,7 @@ pub(crate) fn remap_and_publish(
         },
     );
     app.active_document_id = Some(new_doc_id.clone());
+    app.bump_context_seq();
     let mut context_id = None;
     if bind_context {
         let context = app.default_context(&options.principal, &new_doc_id)?;
@@ -710,6 +713,7 @@ pub(crate) fn save_document_internal(
         entry.modified_at_ms = now;
         entry.engine.mark_saved();
     }
+    app.bump_context_seq();
     let _ = saved_revision;
     app.events.emit(
         "DocumentSaved",

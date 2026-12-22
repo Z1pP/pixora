@@ -33,7 +33,7 @@ fn audit_json(server: &pixora_mcp::McpServer) -> Vec<JsonValue> {
 #[test]
 fn catalog_permission_metadata_comes_from_registry() {
     let tools = catalog();
-    assert_eq!(tools.len(), 63);
+    assert_eq!(tools.len(), 67);
     let mut names = std::collections::BTreeSet::new();
     for tool in &tools {
         assert!(names.insert(tool.name), "duplicate tool {}", tool.name);
@@ -66,11 +66,11 @@ fn catalog_permission_metadata_comes_from_registry() {
         .principal();
     let visible =
         |principal: &pixora_app::Principal| tools.iter().filter(|tool| tool.allowed_for(principal)).count();
-    assert_eq!(visible(&viewer), 14);
-    assert_eq!(visible(&editor), 63);
-    assert_eq!(visible(&exporter), 19);
-    assert_eq!(visible(&admin), 63);
-    assert_eq!(visible(&read_only), 14);
+    assert_eq!(visible(&viewer), 18);
+    assert_eq!(visible(&editor), 67);
+    assert_eq!(visible(&exporter), 23);
+    assert_eq!(visible(&admin), 67);
+    assert_eq!(visible(&read_only), 18);
     for principal in [&viewer, &editor, &exporter, &admin, &read_only] {
         assert!(!principal.has_scope(scope::LEASE_REVOKE));
         assert!(!principal.has_scope(scope::AUDIT_READ));

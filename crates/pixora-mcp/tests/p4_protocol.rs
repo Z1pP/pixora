@@ -119,11 +119,11 @@ fn discover_protocol_version_profiles_and_catalog_pagination() {
         }
         id += 1;
     }
-    assert_eq!(names.len(), 63);
+    assert_eq!(names.len(), 67);
     let unique: std::collections::BTreeSet<&str> = names.iter().map(String::as_str).collect();
-    assert_eq!(unique.len(), 63);
+    assert_eq!(unique.len(), 67);
     assert_eq!(names[0], "create_document");
-    assert_eq!(names[58], "cancel_task");
+    assert_eq!(names[62], "cancel_task");
     assert!(names.iter().any(|n| n == "delete_layer"));
     assert!(names.iter().any(|n| n == "apply_operations"));
 
@@ -200,6 +200,10 @@ fn discover_protocol_version_profiles_and_catalog_pagination() {
             "get_layer_info",
             "get_frame_info",
             "get_document_preview",
+            "get_document_context",
+            "get_document_changes",
+            "get_image_diff",
+            "inspect_region",
             "get_history",
             "get_task_status"
         ]
@@ -833,7 +837,7 @@ fn legacy_initialize_handshake_and_legacy_shapes_are_supported() {
         .get("tools")
         .and_then(JsonValue::as_array)
         .expect("legacy tools array");
-    assert_eq!(legacy_tools.len(), 63);
+    assert_eq!(legacy_tools.len(), 67);
     assert_eq!(s(&legacy_tools[0], "name"), "create_document");
 
     let create = send(

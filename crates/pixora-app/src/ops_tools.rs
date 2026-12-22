@@ -1142,7 +1142,11 @@ pub(crate) fn dispatch(
     params: &JsonValue,
     options: &CallOptions,
 ) -> CoreResult<JsonValue> {
-    match op {
+    let session_op = matches!(
+        op,
+        "begin_tool_session" | "tool_pointer" | "tool_end" | "tool_cancel"
+    );
+    let result = match op {
         "begin_tool_session" => begin_tool_session(app, params, options),
         "tool_pointer" => tool_pointer(app, params, options),
         "tool_end" => tool_end(app, params, options),
@@ -1154,5 +1158,9 @@ pub(crate) fn dispatch(
             ErrorCode::UnsupportedOperation,
             format!("Unknown tool operation: {other}"),
         )),
+    };
+    if result.is_ok() && session_op {
+        app.bump_context_seq();
     }
+    result
 }

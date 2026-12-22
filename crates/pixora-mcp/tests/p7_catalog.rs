@@ -136,10 +136,10 @@ fn list_all_names(test: &mut McpTest, caps_value: JsonValue) -> Vec<String> {
 #[test]
 fn catalog_matches_tool_specification_docs_as_code() {
     let sections = spec_sections();
-    assert_eq!(sections.len(), 63, "specification must define 63 tools");
+    assert_eq!(sections.len(), 67, "specification must define 67 tools");
     let tools = catalog();
-    assert_eq!(tools.len(), 63);
-    assert_eq!(catalog_len(), 63);
+    assert_eq!(tools.len(), 67);
+    assert_eq!(catalog_len(), 67);
     let spec_names: Vec<&str> = sections.iter().map(|section| section.name.as_str()).collect();
     let catalog_names: Vec<&str> = tools.iter().map(|tool| tool.name).collect();
     assert_eq!(catalog_names, spec_names, "catalog order must match spec 14");
@@ -337,6 +337,10 @@ fn catalog_exposure_matches_profiles_and_scopes() {
         "get_layer_info",
         "get_frame_info",
         "get_document_preview",
+        "get_document_context",
+        "get_document_changes",
+        "get_image_diff",
+        "inspect_region",
         "get_history",
         "get_task_status",
     ];
@@ -358,14 +362,18 @@ fn catalog_exposure_matches_profiles_and_scopes() {
         "get_layer_info",
         "get_frame_info",
         "get_document_preview",
+        "get_document_context",
+        "get_document_changes",
+        "get_image_diff",
+        "inspect_region",
         "get_history",
         "get_task_status",
     ];
     let mut artist = artist_server();
     let artist_names = list_all_names(&mut artist, caps_value.clone());
-    assert_eq!(artist_names.len(), 63);
-    assert_eq!(viewer_expected.len(), 14);
-    assert_eq!(exporter_expected.len(), 19);
+    assert_eq!(artist_names.len(), 67);
+    assert_eq!(viewer_expected.len(), 18);
+    assert_eq!(exporter_expected.len(), 23);
 
     let mut viewer = build_server(pixora_app::Policy::for_tests(), Profile::Viewer, false, |_| {});
     let viewer_names = list_all_names(&mut viewer, caps_value.clone());
@@ -450,13 +458,13 @@ fn tools_list_pagination_supports_50_and_100_page_sizes() {
     );
     let second_result = response_result(&find_response(&second, 2)).clone();
     let second_tools = second_result.get("tools").and_then(JsonValue::as_array).unwrap();
-    assert_eq!(second_tools.len(), 13);
+    assert_eq!(second_tools.len(), 17);
     assert!(second_result.get("nextCursor").is_none());
-    assert_eq!(s(&second_tools[8], "name"), "cancel_task");
-    assert_eq!(s(&second_tools[9], "name"), "draw_pixels");
-    assert_eq!(s(&second_tools[10], "name"), "import_image");
-    assert_eq!(s(&second_tools[11], "name"), "outline_region");
-    assert_eq!(s(&second_tools[12], "name"), "transform_region");
+    assert_eq!(s(&second_tools[12], "name"), "cancel_task");
+    assert_eq!(s(&second_tools[13], "name"), "draw_pixels");
+    assert_eq!(s(&second_tools[14], "name"), "import_image");
+    assert_eq!(s(&second_tools[15], "name"), "outline_region");
+    assert_eq!(s(&second_tools[16], "name"), "transform_region");
     // The cursor encodes catalog version; altering it fails cleanly.
     let bad = send(
         &mut t.server,
@@ -485,6 +493,6 @@ fn tools_list_pagination_supports_50_and_100_page_sizes() {
     );
     let result = response_result(&find_response(&msgs, 4)).clone();
     let tools = result.get("tools").and_then(JsonValue::as_array).unwrap();
-    assert_eq!(tools.len(), 63);
+    assert_eq!(tools.len(), 67);
     assert!(result.get("nextCursor").is_none());
 }

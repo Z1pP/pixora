@@ -167,6 +167,7 @@ fn renew_transaction(
     if let Some(record) = app.transactions.get_mut(&tx_id) {
         record.expires_at_ms = expires_at;
     }
+    app.bump_context_seq();
     Ok(JsonValue::object([
         ("transaction_id", tx_id.as_str().to_string().into()),
         ("document_id", doc_id.as_str().to_string().into()),
@@ -1104,6 +1105,7 @@ fn apply_atomic(
                         None,
                         JsonValue::object([("holder_kind", JsonValue::Null), ("released", true.into())]),
                     );
+                    app.bump_context_seq();
                     return Err(plan_error(error, index, index, &step.op, doc_id));
                 }
             }
@@ -1120,6 +1122,7 @@ fn apply_atomic(
         if let Some(record) = app.transactions.get_mut(&tx_id) {
             record.state = new_state;
         }
+        app.bump_context_seq();
         return Ok(JsonValue::object([
             ("document_id", doc_id.as_str().to_string().into()),
             ("transaction_id", tx_id.as_str().to_string().into()),
