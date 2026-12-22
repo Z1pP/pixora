@@ -23,6 +23,7 @@
 | P10 | Desktop App Window (post-1.0) | **Завершён** (P10-01 app-mode окно `--app-window`; P10-02 нативное окно `pixora-desktop-native`; P10-03 проверки и поставка) | [P10_PLAN.md](P10_PLAN.md), [IADR-0011](adr/IADR-0011-p10-desktop-app-window.md), [IADR-0012](adr/IADR-0012-p10-native-window-adapter.md) |
 | MCP Hardening Stage 1 | Attached RPC Security (post-1.0) | **Завершён** | [MCP_SECURITY_STAGE1_REPORT.md](MCP_SECURITY_STAGE1_REPORT.md) |
 | MCP Hardening Stage 2 | Unified Permission Registry & Audit (post-1.0) | **Завершён** | [MCP_SECURITY_STAGE2_REPORT.md](MCP_SECURITY_STAGE2_REPORT.md) |
+| MCP Hardening Stage 3 | Attached RPC Concurrency & Reliability (post-1.0) | **Завершён** | [MCP_SECURITY_STAGE3_REPORT.md](MCP_SECURITY_STAGE3_REPORT.md) |
 
 ---
 

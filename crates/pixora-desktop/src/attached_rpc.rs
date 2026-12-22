@@ -14,17 +14,22 @@
 //!   `admin`); the token is authoritative for scopes and identity, clients may
 //!   only narrow their scope set and can never claim `lease:revoke`;
 //! * tokens are compared in constant time and redacted from `Debug`, logs and
-//!   UI snapshots;
-//! * bounded request line / connection timeouts.
+//!   UI snapshots; token authentication runs on the reader thread before a
+//!   request can occupy worker/queue capacity;
+//! * bounded lines, connection/in-flight limits, bounded worker pool, queue
+//!   deadlines, idle/write timeouts, retryable `SERVER_BUSY`/`REQUEST_TIMEOUT`
+//!   and oversized-response fallback;
+//! * graceful shutdown closes active peers, drops queued jobs and joins all
+//!   connection/worker/timer threads before removing the discovery file.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pixora_app::{
     scope, AuditEvent, CallOptions, ContextId, JsonValue, OriginMeta, Principal, PrincipalKind, TransactionId,
@@ -42,8 +47,79 @@ pub const INSTANCE_DIR_ENV: &str = "PIXORA_DESKTOP_INSTANCE_DIR";
 pub const MAX_REQUEST_LINE_BYTES: usize = 16 * 1024 * 1024;
 /// Capability profiles published for attached MCP clients.
 pub const ATTACHED_PROFILES: [&str; 4] = ["viewer", "editor", "exporter", "admin"];
-const CONNECTION_TIMEOUT: Duration = Duration::from_secs(60);
+/// Default maximum simultaneously active attached RPC connections.
+pub const DEFAULT_MAX_CONNECTIONS: usize = 32;
+/// Default number of worker threads executing attached RPC requests.
+pub const DEFAULT_WORKER_THREADS: usize = 8;
+/// Default maximum in-flight requests globally (queued + executing).
+pub const DEFAULT_MAX_IN_FLIGHT_REQUESTS: usize = 64;
+/// Default maximum in-flight requests per connection.
+pub const DEFAULT_MAX_IN_FLIGHT_PER_CONNECTION: usize = 8;
+/// Default idle read timeout for an attached RPC connection.
+pub const DEFAULT_IDLE_TIMEOUT_MS: u64 = 60_000;
+/// Default write timeout for attached RPC responses.
+pub const DEFAULT_WRITE_TIMEOUT_MS: u64 = 10_000;
+/// Default maximum queue wait for requests without an explicit `timeout_ms`.
+pub const DEFAULT_MAX_QUEUE_WAIT_MS: u64 = 30_000;
+/// Default maximum serialized response line (64 MiB, matching the MCP client).
+pub const DEFAULT_MAX_RESPONSE_LINE_BYTES: usize = 64 * 1024 * 1024;
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const READ_POLL_INTERVAL: Duration = Duration::from_millis(50);
+const BUSY_RETRY_AFTER_MS: u64 = 25;
+const MIN_RESPONSE_LINE_BYTES: usize = 512;
+const MAX_EXPLICIT_QUEUE_WAIT_MS: u64 = 300_000;
+
+/// Tunable limits/backpressure configuration for the attached AppHost RPC.
+#[derive(Clone, Debug)]
+pub struct AttachedHostConfig {
+    /// Maximum simultaneously active connections.
+    pub max_connections: usize,
+    /// Worker threads executing requests.
+    pub worker_threads: usize,
+    /// Maximum in-flight requests globally (queued + executing).
+    pub max_in_flight_requests: usize,
+    /// Maximum in-flight requests per connection.
+    pub max_in_flight_per_connection: usize,
+    /// Idle read timeout for connections (closes idle peers).
+    pub idle_timeout: Duration,
+    /// Write timeout for responses (slow readers).
+    pub write_timeout: Duration,
+    /// Default maximum time a request may wait in the queue.
+    pub max_queue_wait: Duration,
+    /// Maximum serialized response line size.
+    pub max_response_line_bytes: usize,
+}
+
+impl Default for AttachedHostConfig {
+    fn default() -> Self {
+        Self {
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            worker_threads: DEFAULT_WORKER_THREADS,
+            max_in_flight_requests: DEFAULT_MAX_IN_FLIGHT_REQUESTS,
+            max_in_flight_per_connection: DEFAULT_MAX_IN_FLIGHT_PER_CONNECTION,
+            idle_timeout: Duration::from_millis(DEFAULT_IDLE_TIMEOUT_MS),
+            write_timeout: Duration::from_millis(DEFAULT_WRITE_TIMEOUT_MS),
+            max_queue_wait: Duration::from_millis(DEFAULT_MAX_QUEUE_WAIT_MS),
+            max_response_line_bytes: DEFAULT_MAX_RESPONSE_LINE_BYTES,
+        }
+    }
+}
+
+impl AttachedHostConfig {
+    fn normalized(mut self) -> Self {
+        self.max_connections = self.max_connections.max(1);
+        self.worker_threads = self.worker_threads.clamp(1, 64);
+        self.max_in_flight_requests = self.max_in_flight_requests.max(1);
+        self.max_in_flight_per_connection = self
+            .max_in_flight_per_connection
+            .clamp(1, self.max_in_flight_requests);
+        self.idle_timeout = self.idle_timeout.max(Duration::from_millis(1));
+        self.write_timeout = self.write_timeout.max(Duration::from_millis(1));
+        self.max_queue_wait = self.max_queue_wait.max(Duration::from_millis(1));
+        self.max_response_line_bytes = self.max_response_line_bytes.max(MIN_RESPONSE_LINE_BYTES);
+        self
+    }
+}
 
 /// Public metadata of a published attached AppHost endpoint.
 #[derive(Clone)]
@@ -139,11 +215,11 @@ fn system_time_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Running attached AppHost endpoint (accept loop + discovery file cleanup).
+/// Running attached AppHost endpoint (accept loop, worker pool, discovery cleanup).
 pub struct AttachedHost {
     info: AttachedInfo,
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    runtime: Arc<HostRuntime>,
+    accept_thread: Option<JoinHandle<()>>,
 }
 
 impl AttachedHost {
@@ -155,19 +231,394 @@ impl AttachedHost {
 
 impl Drop for AttachedHost {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(handle) = self.thread.take() {
+        self.runtime.stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.accept_thread.take() {
+            let _ = handle.join();
+        }
+        // Unblock readers/writers first, then stop workers and drain queued jobs.
+        self.runtime.registry.shutdown_all();
+        self.runtime.pool.shutdown();
+        let handles: Vec<JoinHandle<()>> = {
+            let mut guard = self
+                .runtime
+                .connection_handles
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *guard)
+        };
+        for handle in handles {
             let _ = handle.join();
         }
         let _ = remove_private_file(&self.info.discovery_path);
     }
 }
 
-/// Binds `127.0.0.1:0`, publishes the discovery file and starts the accept loop.
+struct HostRuntime {
+    capabilities: Arc<BTreeMap<String, AttachedCapability>>,
+    registry: Arc<ConnectionRegistry>,
+    pool: Arc<WorkerPool>,
+    config: Arc<AttachedHostConfig>,
+    stop: Arc<AtomicBool>,
+    connection_handles: Mutex<Vec<JoinHandle<()>>>,
+}
+
+struct ConnectionTable {
+    active: BTreeMap<u64, TcpStream>,
+    next_id: u64,
+}
+
+struct ConnectionRegistry {
+    max_connections: usize,
+    table: Mutex<ConnectionTable>,
+}
+
+impl ConnectionRegistry {
+    fn new(max_connections: usize) -> Self {
+        Self {
+            max_connections,
+            table: Mutex::new(ConnectionTable {
+                active: BTreeMap::new(),
+                next_id: 1,
+            }),
+        }
+    }
+
+    fn register(self: &Arc<Self>, stream: &TcpStream) -> Option<ConnectionLease> {
+        let shutdown_stream = stream.try_clone().ok()?;
+        let mut table = self.table.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if table.active.len() >= self.max_connections {
+            return None;
+        }
+        let id = table.next_id;
+        table.next_id = table.next_id.wrapping_add(1);
+        table.active.insert(id, shutdown_stream);
+        Some(ConnectionLease {
+            registry: Arc::clone(self),
+            id,
+        })
+    }
+
+    fn shutdown_all(&self) {
+        let table = self.table.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        for stream in table.active.values() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+struct ConnectionLease {
+    registry: Arc<ConnectionRegistry>,
+    id: u64,
+}
+
+impl Drop for ConnectionLease {
+    fn drop(&mut self) {
+        if let Ok(mut table) = self.registry.table.lock() {
+            table.active.remove(&self.id);
+        }
+    }
+}
+
+struct InFlightGuard {
+    global: Arc<AtomicUsize>,
+    connection: Arc<AtomicUsize>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.global.fetch_sub(1, Ordering::AcqRel);
+        self.connection.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn try_acquire_in_flight(
+    global: &Arc<AtomicUsize>,
+    connection: &Arc<AtomicUsize>,
+    max_global: usize,
+    max_connection: usize,
+) -> Option<InFlightGuard> {
+    let acquire = |counter: &AtomicUsize, limit: usize| {
+        let mut current = counter.load(Ordering::Acquire);
+        loop {
+            if current >= limit {
+                return false;
+            }
+            match counter.compare_exchange_weak(current, current + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return true,
+                Err(actual) => current = actual,
+            }
+        }
+    };
+    if !acquire(connection, max_connection) {
+        return None;
+    }
+    if !acquire(global, max_global) {
+        connection.fetch_sub(1, Ordering::AcqRel);
+        return None;
+    }
+    Some(InFlightGuard {
+        global: Arc::clone(global),
+        connection: Arc::clone(connection),
+    })
+}
+
+struct Job {
+    id: JsonValue,
+    capability: AttachedCapability,
+    request: JsonValue,
+    writer: Arc<Mutex<TcpStream>>,
+    deadline: Instant,
+    _permit: InFlightGuard,
+}
+
+struct QueueState {
+    jobs: VecDeque<Job>,
+    closed: bool,
+}
+
+struct WorkerPool {
+    state: Mutex<QueueState>,
+    wakeup: Condvar,
+    workers: Mutex<Vec<JoinHandle<()>>>,
+    monitor: Mutex<Option<JoinHandle<()>>>,
+    global_in_flight: Arc<AtomicUsize>,
+    max_response_line_bytes: usize,
+    closed: AtomicBool,
+}
+
+impl WorkerPool {
+    fn start(desktop: Arc<Mutex<DesktopApp>>, config: &AttachedHostConfig) -> std::io::Result<Arc<Self>> {
+        let pool = Arc::new(Self {
+            state: Mutex::new(QueueState {
+                jobs: VecDeque::new(),
+                closed: false,
+            }),
+            wakeup: Condvar::new(),
+            workers: Mutex::new(Vec::new()),
+            monitor: Mutex::new(None),
+            global_in_flight: Arc::new(AtomicUsize::new(0)),
+            max_response_line_bytes: config.max_response_line_bytes,
+            closed: AtomicBool::new(false),
+        });
+        let mut workers: Vec<JoinHandle<()>> = Vec::with_capacity(config.worker_threads);
+        for index in 0..config.worker_threads {
+            let pool_for_worker = Arc::clone(&pool);
+            let desktop_for_worker = Arc::clone(&desktop);
+            let handle = match thread::Builder::new()
+                .name(format!("pixora-attach-worker-{index}"))
+                .spawn(move || worker_loop(&pool_for_worker, &desktop_for_worker))
+            {
+                Ok(handle) => handle,
+                Err(error) => {
+                    pool.close();
+                    for handle in workers {
+                        let _ = handle.join();
+                    }
+                    return Err(error);
+                }
+            };
+            workers.push(handle);
+        }
+        let pool_for_monitor = Arc::clone(&pool);
+        let monitor = thread::Builder::new()
+            .name("pixora-attach-timer".into())
+            .spawn(move || monitor_loop(&pool_for_monitor));
+        let monitor = match monitor {
+            Ok(handle) => handle,
+            Err(error) => {
+                pool.close();
+                for handle in workers {
+                    let _ = handle.join();
+                }
+                return Err(error);
+            }
+        };
+        *pool
+            .workers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = workers;
+        *pool
+            .monitor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(monitor);
+        Ok(pool)
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    fn submit(&self, job: Job) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.closed {
+            return false;
+        }
+        state.jobs.push_back(job);
+        self.wakeup.notify_all();
+        true
+    }
+
+    fn close(&self) {
+        if self.closed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.closed = true;
+        // Queued jobs are dropped on shutdown, releasing in-flight permits and
+        // dropping their writers.
+        state.jobs.clear();
+        self.wakeup.notify_all();
+    }
+
+    fn shutdown(&self) {
+        self.close();
+        let workers: Vec<JoinHandle<()>> = {
+            let mut guard = self
+                .workers
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            std::mem::take(&mut *guard)
+        };
+        for handle in workers {
+            let _ = handle.join();
+        }
+        let monitor = self
+            .monitor
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(handle) = monitor {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn worker_loop(pool: &Arc<WorkerPool>, desktop: &Arc<Mutex<DesktopApp>>) {
+    loop {
+        let job = {
+            let mut state = pool.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            loop {
+                if let Some(job) = state.jobs.pop_front() {
+                    break Some(job);
+                }
+                if state.closed {
+                    break None;
+                }
+                state = pool
+                    .wakeup
+                    .wait(state)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        };
+        let Some(job) = job else {
+            return;
+        };
+        process_job(desktop, job, pool.max_response_line_bytes);
+    }
+}
+
+fn queue_timeout_response(id: JsonValue) -> JsonValue {
+    transport_error_json(
+        id,
+        "REQUEST_TIMEOUT",
+        "Attached request exceeded its queue wait deadline before execution",
+        true,
+        Some(BUSY_RETRY_AFTER_MS),
+        false,
+    )
+}
+
+fn monitor_loop(pool: &Arc<WorkerPool>) {
+    loop {
+        let expired: Vec<Job> = {
+            let mut state = pool.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            loop {
+                if state.closed {
+                    return;
+                }
+                let now = Instant::now();
+                let mut expired = Vec::new();
+                let mut retained = VecDeque::with_capacity(state.jobs.len());
+                while let Some(job) = state.jobs.pop_front() {
+                    if job.deadline <= now {
+                        expired.push(job);
+                    } else {
+                        retained.push_back(job);
+                    }
+                }
+                state.jobs = retained;
+                if !expired.is_empty() {
+                    break expired;
+                }
+                match state.jobs.iter().map(|job| job.deadline).min() {
+                    Some(deadline) => {
+                        let wait = deadline.saturating_duration_since(Instant::now());
+                        if !wait.is_zero() {
+                            let (guard, _) = pool
+                                .wakeup
+                                .wait_timeout(state, wait)
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            state = guard;
+                        }
+                    }
+                    None => {
+                        state = pool
+                            .wakeup
+                            .wait(state)
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    }
+                }
+            }
+        };
+        for job in expired {
+            let response = queue_timeout_response(job.id.clone());
+            let _ = write_transport_response(&job.writer, &response, pool.max_response_line_bytes);
+        }
+    }
+}
+
+fn process_job(desktop: &Mutex<DesktopApp>, job: Job, max_response_line_bytes: usize) {
+    let (response, close) = if Instant::now() >= job.deadline {
+        (queue_timeout_response(job.id.clone()), false)
+    } else {
+        handle_authorized_request(desktop, &job.capability, &job.request)
+    };
+    let _ = write_transport_response(&job.writer, &response, max_response_line_bytes);
+    if close {
+        if let Ok(stream) = job.writer.lock() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+fn queue_wait_for_request(request: &JsonValue, default_wait: Duration) -> Duration {
+    let explicit = request
+        .get("options")
+        .and_then(|options| options.get("timeout_ms"))
+        .and_then(JsonValue::as_i64);
+    match explicit {
+        Some(ms) if ms > 0 => Duration::from_millis((ms as u64).min(MAX_EXPLICIT_QUEUE_WAIT_MS)),
+        _ => default_wait,
+    }
+}
+
+/// Binds `127.0.0.1:0`, publishes the discovery file and starts the accept loop
+/// with the default attached RPC limits.
 pub fn start_attached_host(
     desktop: Arc<Mutex<DesktopApp>>,
     instance_dir: Option<PathBuf>,
 ) -> std::io::Result<AttachedHost> {
+    start_attached_host_with_config(desktop, instance_dir, AttachedHostConfig::default())
+}
+
+/// Binds `127.0.0.1:0`, publishes the discovery file and starts the accept loop
+/// with explicit concurrency/backpressure limits.
+pub fn start_attached_host_with_config(
+    desktop: Arc<Mutex<DesktopApp>>,
+    instance_dir: Option<PathBuf>,
+    config: AttachedHostConfig,
+) -> std::io::Result<AttachedHost> {
+    let config = Arc::new(config.normalized());
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))?;
     let addr = listener.local_addr()?;
     let _ = listener.set_nonblocking(true);
@@ -215,46 +666,89 @@ pub fn start_attached_host(
         profile_tokens,
         discovery_path,
     };
+    let pool = match WorkerPool::start(Arc::clone(&desktop), &config) {
+        Ok(pool) => pool,
+        Err(error) => {
+            let _ = remove_private_file(&info.discovery_path);
+            return Err(error);
+        }
+    };
+    let registry = Arc::new(ConnectionRegistry::new(config.max_connections));
     if let Ok(mut guard) = desktop.lock() {
         guard.set_mcp_attach_info(Some(info.to_ui_json()));
     }
     let stop = Arc::new(AtomicBool::new(false));
-    let stop_thread = Arc::clone(&stop);
-    let desktop_thread = Arc::clone(&desktop);
-    let capabilities = Arc::new(capabilities);
+    let runtime = Arc::new(HostRuntime {
+        capabilities: Arc::new(capabilities),
+        registry,
+        pool,
+        config,
+        stop: Arc::clone(&stop),
+        connection_handles: Mutex::new(Vec::new()),
+    });
+    let runtime_thread = Arc::clone(&runtime);
     let thread = match thread::Builder::new()
         .name("pixora-attach-rpc".into())
-        .spawn(move || {
-            while !stop_thread.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((stream, _peer)) => {
-                        let _ = stream.set_nonblocking(false);
-                        let desktop_conn = Arc::clone(&desktop_thread);
-                        let capabilities_conn = Arc::clone(&capabilities);
-                        let _ = thread::Builder::new()
-                            .name("pixora-attach-conn".into())
-                            .spawn(move || {
-                                let _ = handle_connection(stream, desktop_conn, capabilities_conn);
-                            });
-                    }
-                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                        thread::sleep(ACCEPT_POLL_INTERVAL);
-                    }
-                    Err(_) => break,
-                }
-            }
-        }) {
+        .spawn(move || accept_loop(listener, runtime_thread))
+    {
         Ok(handle) => handle,
         Err(error) => {
+            runtime.pool.shutdown();
             let _ = remove_private_file(&info.discovery_path);
             return Err(error);
         }
     };
     Ok(AttachedHost {
         info,
-        stop,
-        thread: Some(thread),
+        runtime,
+        accept_thread: Some(thread),
     })
+}
+
+fn reap_finished_connections(handles: &Mutex<Vec<JoinHandle<()>>>) {
+    if let Ok(mut handles) = handles.lock() {
+        let mut index = 0;
+        while index < handles.len() {
+            if handles[index].is_finished() {
+                let handle = handles.remove(index);
+                let _ = handle.join();
+            } else {
+                index += 1;
+            }
+        }
+    }
+}
+
+fn accept_loop(listener: TcpListener, runtime: Arc<HostRuntime>) {
+    while !runtime.stop.load(Ordering::SeqCst) {
+        reap_finished_connections(&runtime.connection_handles);
+        match listener.accept() {
+            Ok((stream, _peer)) => {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_nodelay(true);
+                let _ = stream.set_read_timeout(Some(runtime.config.idle_timeout));
+                let _ = stream.set_write_timeout(Some(runtime.config.write_timeout));
+                let runtime_conn = Arc::clone(&runtime);
+                let spawned = thread::Builder::new()
+                    .name("pixora-attach-conn".into())
+                    .spawn(move || {
+                        let _ = handle_connection(stream, runtime_conn);
+                    });
+                if let Ok(handle) = spawned {
+                    let mut handles = runtime
+                        .connection_handles
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    handles.push(handle);
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                thread::sleep(ACCEPT_POLL_INTERVAL);
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
 }
 
 fn transport_ok(id: JsonValue, result: JsonValue, server_time_ms: u64) -> JsonValue {
@@ -266,86 +760,250 @@ fn transport_ok(id: JsonValue, result: JsonValue, server_time_ms: u64) -> JsonVa
     ])
 }
 
-fn transport_error(id: JsonValue, code: &str, message: &str) -> JsonValue {
-    JsonValue::object([
-        ("id", id),
-        ("ok", false.into()),
-        (
-            "error",
-            JsonValue::object([
-                ("code", code.to_string().into()),
-                ("message", message.to_string().into()),
-            ]),
-        ),
-    ])
+fn transport_error_json(
+    id: JsonValue,
+    code: &str,
+    message: &str,
+    retryable: bool,
+    retry_after_ms: Option<u64>,
+    close: bool,
+) -> JsonValue {
+    let mut error = JsonValue::object([
+        ("code", code.to_string().into()),
+        ("message", message.to_string().into()),
+        ("retryable", retryable.into()),
+    ]);
+    if let Some(retry_after_ms) = retry_after_ms {
+        error.insert("retry_after_ms", retry_after_ms.min(i64::MAX as u64) as i64);
+    }
+    let mut response = JsonValue::object([("id", id), ("ok", false.into()), ("error", error)]);
+    if close {
+        response.insert("close", true);
+    }
+    response
 }
 
-fn handle_connection(
-    stream: TcpStream,
-    desktop: Arc<Mutex<DesktopApp>>,
-    capabilities: Arc<BTreeMap<String, AttachedCapability>>,
+fn transport_error(id: JsonValue, code: &str, message: &str) -> JsonValue {
+    transport_error_json(id, code, message, false, None, false)
+}
+
+fn write_transport_response(
+    writer: &Mutex<TcpStream>,
+    response: &JsonValue,
+    max_bytes: usize,
 ) -> std::io::Result<()> {
-    let _ = stream.set_read_timeout(Some(CONNECTION_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(CONNECTION_TIMEOUT));
-    let _ = stream.set_nodelay(true);
-    let read_stream = stream.try_clone()?;
-    let mut reader = BufReader::new(read_stream);
-    let mut writer = stream;
-    loop {
-        let mut line = Vec::new();
-        let n = {
-            let mut limited = (&mut reader).take((MAX_REQUEST_LINE_BYTES + 1) as u64);
-            limited.read_until(b'\n', &mut line)?
-        };
-        if n == 0 {
-            return Ok(());
-        }
-        if line.len() > MAX_REQUEST_LINE_BYTES {
-            let response = transport_error(
+    let mut line = response.to_json_string();
+    if line.len() + 1 > max_bytes {
+        let id = response.get("id").cloned().unwrap_or(JsonValue::Null);
+        let fallback = transport_error_json(
+            id,
+            "RESPONSE_TOO_LARGE",
+            "Attached response exceeds the maximum response line size",
+            false,
+            None,
+            false,
+        );
+        line = fallback.to_json_string();
+        if line.len() + 1 > max_bytes {
+            let minimal = transport_error_json(
                 JsonValue::Null,
-                "LINE_TOO_LONG",
-                "Attached request exceeds the maximum line size",
+                "RESPONSE_TOO_LARGE",
+                "Attached response too large",
+                false,
+                None,
+                true,
             );
-            let _ = write_response(&mut writer, &response);
-            return Ok(());
+            line = minimal.to_json_string();
         }
+    }
+    line.push('\n');
+    let mut stream = writer.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    stream.write_all(line.as_bytes())?;
+    stream.flush()
+}
+
+enum LineRead {
+    Line(Vec<u8>),
+    Closed,
+    TooLong,
+}
+
+fn read_request_line(reader: &mut BufReader<TcpStream>, runtime: &HostRuntime) -> LineRead {
+    let mut line: Vec<u8> = Vec::new();
+    let mut idle_since = Instant::now();
+    loop {
+        if runtime.stop.load(Ordering::SeqCst) || runtime.pool.is_closed() {
+            return LineRead::Closed;
+        }
+        let before = line.len();
+        let remaining = (MAX_REQUEST_LINE_BYTES + 1).saturating_sub(line.len());
+        let result = {
+            let mut limited = (&mut *reader).take(remaining as u64);
+            limited.read_until(b'\n', &mut line)
+        };
+        match result {
+            Ok(0) => {
+                if line.is_empty() {
+                    return LineRead::Closed;
+                }
+                return if line.len() > MAX_REQUEST_LINE_BYTES {
+                    LineRead::TooLong
+                } else {
+                    LineRead::Line(line)
+                };
+            }
+            Ok(_) => {
+                return if line.len() > MAX_REQUEST_LINE_BYTES {
+                    LineRead::TooLong
+                } else {
+                    LineRead::Line(line)
+                };
+            }
+            Err(error) if error.kind() == ErrorKind::Interrupted => {
+                if line.len() > before {
+                    idle_since = Instant::now();
+                }
+                if line.len() > MAX_REQUEST_LINE_BYTES {
+                    return LineRead::TooLong;
+                }
+            }
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                if line.len() > before {
+                    idle_since = Instant::now();
+                }
+                if line.len() > MAX_REQUEST_LINE_BYTES {
+                    return LineRead::TooLong;
+                }
+                if idle_since.elapsed() >= runtime.config.idle_timeout {
+                    return LineRead::Closed;
+                }
+            }
+            Err(_) => return LineRead::Closed,
+        }
+    }
+}
+
+fn handle_connection(stream: TcpStream, runtime: Arc<HostRuntime>) -> std::io::Result<()> {
+    let read_timeout = runtime
+        .config
+        .idle_timeout
+        .min(READ_POLL_INTERVAL)
+        .max(Duration::from_millis(1));
+    let _ = stream.set_read_timeout(Some(read_timeout));
+    let _ = stream.set_write_timeout(Some(runtime.config.write_timeout));
+    let _ = stream.set_nodelay(true);
+    let writer = Arc::new(Mutex::new(stream.try_clone()?));
+    let Some(_lease) = runtime.registry.register(&stream) else {
+        let response = transport_error_json(
+            JsonValue::Null,
+            "SERVER_BUSY",
+            "Attached AppHost connection limit reached",
+            true,
+            Some(BUSY_RETRY_AFTER_MS),
+            true,
+        );
+        let _ = write_transport_response(&writer, &response, runtime.config.max_response_line_bytes);
+        return Ok(());
+    };
+    let connection_in_flight = Arc::new(AtomicUsize::new(0));
+    let mut reader = BufReader::new(stream);
+    let max_line = runtime.config.max_response_line_bytes;
+    loop {
+        let line = match read_request_line(&mut reader, &runtime) {
+            LineRead::Line(line) => line,
+            LineRead::Closed => break,
+            LineRead::TooLong => {
+                let response = transport_error_json(
+                    JsonValue::Null,
+                    "LINE_TOO_LONG",
+                    "Attached request exceeds the maximum line size",
+                    false,
+                    None,
+                    true,
+                );
+                let _ = write_transport_response(&writer, &response, max_line);
+                break;
+            }
+        };
         let text = match std::str::from_utf8(&line) {
             Ok(text) => text.trim(),
             Err(_) => {
-                let response = transport_error(
+                let response = transport_error_json(
                     JsonValue::Null,
                     "INVALID_REQUEST",
                     "Attached request must be UTF-8",
+                    false,
+                    None,
+                    true,
                 );
-                let _ = write_response(&mut writer, &response);
-                return Ok(());
+                let _ = write_transport_response(&writer, &response, max_line);
+                break;
             }
         };
         let request = match JsonValue::parse(text) {
             Ok(value) if value.as_object().is_some() => value,
             _ => {
-                let response = transport_error(
+                let response = transport_error_json(
                     JsonValue::Null,
                     "INVALID_REQUEST",
                     "Attached request must be a JSON object",
+                    false,
+                    None,
+                    true,
                 );
-                let _ = write_response(&mut writer, &response);
-                return Ok(());
+                let _ = write_transport_response(&writer, &response, max_line);
+                break;
             }
         };
-        let (response, close) = handle_request(&desktop, &capabilities, &request);
-        write_response(&mut writer, &response)?;
-        if close {
-            return Ok(());
+        let id = request.get("id").cloned().unwrap_or(JsonValue::Null);
+        let supplied = request.get("token").and_then(JsonValue::as_str).unwrap_or("");
+        // Pre-auth the cheap token comparison on the reader thread so failed
+        // auth never consumes worker/queue capacity.
+        let Some(capability) = authorize_capability(&runtime.capabilities, supplied) else {
+            let response = transport_error_json(
+                id,
+                "UNAUTHORIZED",
+                "Attached AppHost token is required",
+                false,
+                None,
+                true,
+            );
+            let _ = write_transport_response(&writer, &response, max_line);
+            break;
+        };
+        let capability = capability.clone();
+        let Some(permit) = try_acquire_in_flight(
+            &runtime.pool.global_in_flight,
+            &connection_in_flight,
+            runtime.config.max_in_flight_requests,
+            runtime.config.max_in_flight_per_connection,
+        ) else {
+            let response = transport_error_json(
+                id,
+                "SERVER_BUSY",
+                "Attached AppHost is busy: in-flight request limit reached",
+                true,
+                Some(BUSY_RETRY_AFTER_MS),
+                false,
+            );
+            let _ = write_transport_response(&writer, &response, max_line);
+            continue;
+        };
+        let wait = queue_wait_for_request(&request, runtime.config.max_queue_wait);
+        let deadline = Instant::now() + wait;
+        let job = Job {
+            id,
+            capability,
+            request,
+            writer: Arc::clone(&writer),
+            deadline,
+            _permit: permit,
+        };
+        if !runtime.pool.submit(job) {
+            break;
         }
     }
-}
-
-fn write_response(writer: &mut TcpStream, response: &JsonValue) -> std::io::Result<()> {
-    let mut line = response.to_json_string();
-    line.push('\n');
-    writer.write_all(line.as_bytes())?;
-    writer.flush()
+    Ok(())
 }
 
 fn authorize_capability<'a>(
@@ -671,19 +1329,12 @@ fn decode_audit_event(value: Option<&JsonValue>) -> Result<AuditEvent, (&'static
     })
 }
 
-fn handle_request(
+fn handle_authorized_request(
     desktop: &Mutex<DesktopApp>,
-    capabilities: &BTreeMap<String, AttachedCapability>,
+    capability: &AttachedCapability,
     request: &JsonValue,
 ) -> (JsonValue, bool) {
     let id = request.get("id").cloned().unwrap_or(JsonValue::Null);
-    let supplied = request.get("token").and_then(JsonValue::as_str).unwrap_or("");
-    let Some(capability) = authorize_capability(capabilities, supplied) else {
-        return (
-            transport_error(id, "UNAUTHORIZED", "Attached AppHost token is required"),
-            true,
-        );
-    };
     let action = request.get("action").and_then(JsonValue::as_str).unwrap_or("");
     match action {
         "now" => {
@@ -741,8 +1392,74 @@ fn handle_request(
             (transport_ok(id, envelope, now), false)
         }
         _ => (
-            transport_error(id, "INVALID_ARGUMENT", "action must be 'execute' or 'now'"),
+            transport_error(
+                id,
+                "INVALID_ARGUMENT",
+                "action must be 'execute', 'now' or 'audit'",
+            ),
             false,
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_config_normalization_clamps_limits() {
+        let config = AttachedHostConfig {
+            max_connections: 0,
+            worker_threads: 0,
+            max_in_flight_requests: 0,
+            max_in_flight_per_connection: 0,
+            idle_timeout: Duration::ZERO,
+            write_timeout: Duration::ZERO,
+            max_queue_wait: Duration::ZERO,
+            max_response_line_bytes: 0,
+        }
+        .normalized();
+        assert_eq!(config.max_connections, 1);
+        assert_eq!(config.worker_threads, 1);
+        assert_eq!(config.max_in_flight_requests, 1);
+        assert_eq!(config.max_in_flight_per_connection, 1);
+        assert_eq!(config.idle_timeout, Duration::from_millis(1));
+        assert_eq!(config.write_timeout, Duration::from_millis(1));
+        assert_eq!(config.max_queue_wait, Duration::from_millis(1));
+        assert_eq!(config.max_response_line_bytes, MIN_RESPONSE_LINE_BYTES);
+
+        let config = AttachedHostConfig {
+            max_connections: 100,
+            worker_threads: 999,
+            max_in_flight_requests: 4,
+            max_in_flight_per_connection: 99,
+            ..AttachedHostConfig::default()
+        }
+        .normalized();
+        assert_eq!(config.max_connections, 100);
+        assert_eq!(config.worker_threads, 64);
+        assert_eq!(config.max_in_flight_requests, 4);
+        assert_eq!(config.max_in_flight_per_connection, 4);
+    }
+
+    #[test]
+    fn queue_wait_uses_explicit_timeout_or_default() {
+        let request = JsonValue::object([("options", JsonValue::object([("timeout_ms", 75i64.into())]))]);
+        assert_eq!(
+            queue_wait_for_request(&request, Duration::from_secs(30)),
+            Duration::from_millis(75)
+        );
+        let huge = JsonValue::object([(
+            "options",
+            JsonValue::object([("timeout_ms", 9_999_999i64.into())]),
+        )]);
+        assert_eq!(
+            queue_wait_for_request(&huge, Duration::from_secs(30)),
+            Duration::from_millis(MAX_EXPLICIT_QUEUE_WAIT_MS)
+        );
+        assert_eq!(
+            queue_wait_for_request(&JsonValue::empty_object(), Duration::from_secs(30)),
+            Duration::from_secs(30)
+        );
     }
 }

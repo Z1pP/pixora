@@ -16,8 +16,10 @@
 //!   (never `lease:revoke`);
 //! * secure, resilient attached mode (`--attach`): private per-user discovery
 //!   files with per-profile capability tokens, lazy discovery/connect when
-//!   Desktop starts later, automatic reconnect after Desktop restarts, and
-//!   structured `ATTACHED_UNAVAILABLE` errors with recovery hints while offline.
+//!   Desktop starts later, automatic reconnect after Desktop restarts,
+//!   per-request timeouts and response-id validation, retryable
+//!   `SERVER_BUSY`/`REQUEST_TIMEOUT` handling, and structured
+//!   `ATTACHED_UNAVAILABLE` errors with recovery hints while offline.
 //!
 //! The adapter contains no geometry, rendering, history or file-format logic:
 //! every tool call maps to `PixoraApp::execute`.
