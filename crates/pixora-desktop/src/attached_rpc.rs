@@ -32,7 +32,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pixora_app::{
-    scope, AuditEvent, CallOptions, ContextId, JsonValue, OriginMeta, Principal, PrincipalKind, TransactionId,
+    is_two_phase_operation, scope, AuditEvent, CallOptions, ContextId, JsonValue, OriginMeta, Principal,
+    PrincipalKind, TransactionId,
 };
 use pixora_platform::{ensure_private_dir, remove_private_file, write_private_file_atomic};
 
@@ -1386,6 +1387,22 @@ fn handle_authorized_request(
                     return (transport_error(id, code, &message), code == "PERMISSION_DENIED")
                 }
             };
+            if is_two_phase_operation(&operation) {
+                // Phase A: capture immutable snapshots under the DesktopApp lock.
+                let prepared = {
+                    let mut guard = desktop.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.app_mut().prepare_operation(&operation, params, &options)
+                };
+                // Phase B: pure computation with the DesktopApp lock released.
+                let outcome = prepared.run();
+                // Phase C: short finalization (artifact/envelope/audit).
+                let (envelope, now) = {
+                    let mut guard = desktop.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let envelope = guard.app_mut().finish_operation(prepared, outcome);
+                    (envelope, guard.app().now_ms())
+                };
+                return (transport_ok(id, envelope, now), false);
+            }
             let mut guard = desktop.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let envelope = guard.app_mut().execute(&operation, params, &options);
             let now = guard.app().now_ms();

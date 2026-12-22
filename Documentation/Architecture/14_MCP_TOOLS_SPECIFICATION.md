@@ -8,7 +8,7 @@
 
 ### 1.1. Состав каталога
 
-Каталог v1.0 содержит **59 уникальных инструментов**; post-1.0 расширения добавляют **`draw_pixels`**, **`import_image`**, **`outline_region`** и **`transform_region`** (итого 63 в текущем каталоге):
+Каталог v1.0 содержит **59 уникальных инструментов**; post-1.0 расширения добавляют **`draw_pixels`**, **`import_image`**, **`outline_region`**, **`transform_region`** и 4 read-only инструмента AI Context API (**`get_document_context`**, **`get_document_changes`**, **`get_image_diff`**, **`inspect_region`**; см. §10.5–10.8) — итого **67** инструментов в текущем каталоге:
 
 - **55 инструментов**, перечисленных в ТЗ (9 групп; `get_pixel` указан и в Drawing, и в Inspection — это **один** инструмент, описанный в §4.8);
 - **4 вспомогательных инструмента**: `apply_operations` (атомарный массовый план), `get_history` (история/состояние Undo/Redo), `get_task_status` и `cancel_task` (фоновые задачи для клиентов без MCP Tasks extension и для единообразия).
@@ -2657,6 +2657,8 @@ meta: {
     "include_reference_layers": { "type": "boolean", "default": false },
     "transaction_id": { "$ref": "#/$defs/TransactionId", "description": "Staged-preview незакоммиченных изменений владельца транзакции." },
     "context_id": { "$ref": "#/$defs/ContextId" },
+    "revision": { "type": "integer", "minimum": 1, "description": "Retained committed revision (>= 1); requires revision_epoch; mutually exclusive with transaction_id." },
+    "revision_epoch": { "$ref": "#/$defs/HistoryEpochId", "description": "History generation identifier (ep_...) required when revision is specified." },
     "sheet": {
       "type": "object", "additionalProperties": false,
       "description": "Параметры для target=spritesheet (подмножество параметров export_spritesheet без JSON).",
@@ -2720,6 +2722,116 @@ meta: {
 ```
 
 ---
+
+
+### 10.5. `get_document_context`
+
+**Группа:** AI Context · **Аннотации:** `readOnlyHint:true`, `destructiveHint:false`, `idempotentHint:true` · **Транзакция:** чтение (с `transaction_id` владельца — staged-снимок).
+
+**Назначение:** компактный детерминированный снимок фактов документа/editing context/lease с `revision`, `revision_epoch`, `state_hash`, `context_seq`, секциями, `detail`, `token_budget` (`pixora-token-v1`), `truncated`/`omitted`/`budget` и отдельной производной advisory-секцией `analysis`. Цвета новых DTO — `#RRGGBBAA`. Строки документа — недоверенные данные.
+
+**Input schema:**
+
+```json
+{
+  "type": "object", "additionalProperties": false,
+  "properties": {
+    "document_id": { "$ref": "#/$defs/DocumentId", "default": "active" },
+    "sections": { "type": "array", "minItems": 1, "maxItems": 12, "items": { "type": "string", "enum": ["document", "animation", "layers", "frames", "tags", "palette", "selection", "history", "lease", "editing_context", "cels", "analysis"] } },
+    "detail": { "type": "string", "enum": ["summary", "standard", "full"], "default": "standard" },
+    "token_budget": { "type": "integer", "minimum": 256, "maximum": 16000, "default": 2000 },
+    "transaction_id": { "$ref": "#/$defs/TransactionId" },
+    "context_id": { "$ref": "#/$defs/ContextId" }
+  }
+}
+```
+
+**Ответ:** `data:{context_version, document_id, revision, revision_epoch, state_hash, context_seq, staged, base_revision, event_seq, revision_window, document, animation, layers, frames, tags, palette, selection, history, lease, editing_context, cels?, analysis, truncated, omitted, budget, warnings}`; `budget:{requested_tokens, estimated_tokens, estimator, detail, sections_requested, sections_included, omitted_sections, reductions, truncated}`. Ошибки: `DOCUMENT_NOT_FOUND`, `NO_ACTIVE_DOCUMENT`, `INVALID_ARGUMENT`, `VALUE_OUT_OF_RANGE`, `LIMIT_EXCEEDED` (малый бюджет с `minimum_required_tokens`), транзакционные ошибки, `PERMISSION_DENIED`.
+
+### 10.6. `get_document_changes`
+
+**Группа:** AI Context · **Аннотации:** `readOnlyHint:true`, `destructiveHint:false`, `idempotentHint:true` · **Транзакция:** чтение (с `transaction_id` владельца — delta до staged-overlay).
+
+**Назначение:** точный структурный delta от `since_revision` до текущей committed/staged ревизии с проверками `revision_epoch` и `since_state_hash`. `resync_required:true` — успешный ответ (`changes:null`, полная invalidation); `revision_ahead` → `REVISION_CONFLICT`. Глобальная квота `max_changes` с приоритетом `layers → frames → palettes → tags → cels → history_entries`.
+
+**Input schema:**
+
+```json
+{
+  "type": "object", "additionalProperties": false,
+  "required": ["since_revision", "revision_epoch", "since_state_hash"],
+  "properties": {
+    "document_id": { "$ref": "#/$defs/DocumentId", "default": "active" },
+    "since_revision": { "type": "integer", "minimum": 0, "default": 0 },
+    "revision_epoch": { "$ref": "#/$defs/HistoryEpochId" },
+    "since_state_hash": { "$ref": "#/$defs/StateHash" },
+    "transaction_id": { "$ref": "#/$defs/TransactionId" },
+    "include_history": { "type": "boolean", "default": true },
+    "max_changes": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 200 }
+  }
+}
+```
+
+**Ответ:** `data:{context_version, document_id, revision_epoch, from_revision, to_revision, from_state_hash, to_state_hash, revision, state_hash, staged, base_revision, resync_required, resync_reason, no_change, oldest_available_revision, event_seq, changes, history_entries, counts, truncated, omitted, change_budget, invalidation, warnings}`. Ошибки: `DOCUMENT_NOT_FOUND`, `INVALID_ARGUMENT`, `VALUE_OUT_OF_RANGE`, `REVISION_CONFLICT` (`details.reason:"revision_ahead"`), транзакционные ошибки, `PERMISSION_DENIED`.
+
+### 10.7. `get_image_diff`
+
+**Группа:** AI Context / Visual · **Аннотации:** `readOnlyHint:true`, `destructiveHint:false`, `idempotentHint:true` · **Транзакция:** чтение; `base`/`target` могут быть historical revision (с `revision_epoch`) или staged-overlay владельца.
+
+**Назначение:** визуальное попиксельное сравнение двух композитов после рендера: прозрачные пиксели (`alpha==0`) нормализуются к `(0,0,0,0)`, для `alpha>0` сравниваются 4 канала; возвращаются `changed_pixels`, `bbox`, `changed_regions` (16×16 tile-runs), `changed_ratio`, стороны `base`/`target`; опционально PNG-превью целевой стороны (артефакт создаётся в Phase C). Checked arithmetic/лимиты применяются до рендера/аллокаций.
+
+**Input schema:**
+
+```json
+{
+  "type": "object", "additionalProperties": false,
+  "properties": {
+    "document_id": { "$ref": "#/$defs/DocumentId", "default": "active" },
+    "base": { "type": "object", "additionalProperties": false, "dependentRequired": {"revision": ["revision_epoch"]}, "properties": { "revision": { "type": "integer", "minimum": 1 }, "revision_epoch": { "$ref": "#/$defs/HistoryEpochId" }, "transaction_id": { "$ref": "#/$defs/TransactionId" }, "frame_id": { "$ref": "#/$defs/FrameId" }, "frame_index": { "type": "integer", "minimum": 0 }, "layer_id": { "$ref": "#/$defs/LayerId" } } },
+    "target": { "type": "object", "additionalProperties": false, "dependentRequired": {"revision": ["revision_epoch"]}, "properties": { "revision": { "type": "integer", "minimum": 1 }, "revision_epoch": { "$ref": "#/$defs/HistoryEpochId" }, "transaction_id": { "$ref": "#/$defs/TransactionId" }, "frame_id": { "$ref": "#/$defs/FrameId" }, "frame_index": { "type": "integer", "minimum": 0 }, "layer_id": { "$ref": "#/$defs/LayerId" } } },
+    "region": { "$ref": "#/$defs/Rect" },
+    "include_changed_regions": { "type": "boolean", "default": true },
+    "max_changed_regions": { "type": "integer", "minimum": 1, "maximum": 64, "default": 16 },
+    "include_preview": { "type": "boolean", "default": false }
+  }
+}
+```
+
+**Ответ:** `data:{context_version, document_id, revision, revision_epoch, state_hash, identical, changed_pixels, unchanged_pixels, total_pixels, changed_ratio, bbox, changed_regions, changed_regions_truncated, changed_regions_included, region, base, target, preview, warnings}`; MCP `content` содержит `image` и `resource_link` при `include_preview=true`. Ошибки: `DOCUMENT_NOT_FOUND`, `LAYER_NOT_FOUND`, `FRAME_NOT_FOUND`, `INVALID_ARGUMENT`, `OUT_OF_BOUNDS`, `CONFLICT` (`canvas_size_changed`), `REVISION_CONFLICT` (`revision_epoch_mismatch|revision_evicted|revision_ahead`), `LIMIT_EXCEEDED`, `PERMISSION_DENIED`, транзакционные ошибки.
+
+### 10.8. `inspect_region`
+
+**Группа:** AI Context / Visual · **Аннотации:** `readOnlyHint:true`, `destructiveHint:false`, `idempotentHint:true` · **Транзакция:** чтение (historical revision или staged-overlay владельца).
+
+**Назначение:** рендер области/слоя/кадра 1:1 и детерминированная статистика (opaque/semi/transparent, coverage, opaque_bbox/content_bbox, уникальные цвета top-N в `#RRGGBBAA`) с опциональным PNG 1:1 и артефактом (Phase C). Область клиппируется холстом; checked arithmetic/лимиты до рендера/аллокаций.
+
+**Input schema:**
+
+```json
+{
+  "type": "object", "additionalProperties": false,
+  "required": ["x", "y", "width", "height"],
+  "dependentRequired": {"revision": ["revision_epoch"]},
+  "properties": {
+    "document_id": { "$ref": "#/$defs/DocumentId", "default": "active" },
+    "frame_id": { "$ref": "#/$defs/FrameId" },
+    "frame_index": { "type": "integer", "minimum": 0 },
+    "layer_id": { "$ref": "#/$defs/LayerId" },
+    "x": { "type": "integer", "minimum": -1000000, "maximum": 1000000 },
+    "y": { "type": "integer", "minimum": -1000000, "maximum": 1000000 },
+    "width": { "type": "integer", "minimum": 1, "maximum": 1000000 },
+    "height": { "type": "integer", "minimum": 1, "maximum": 1000000 },
+    "revision": { "type": "integer", "minimum": 1 },
+    "revision_epoch": { "$ref": "#/$defs/HistoryEpochId" },
+    "transaction_id": { "$ref": "#/$defs/TransactionId" },
+    "context_id": { "$ref": "#/$defs/ContextId" },
+    "include_image": { "type": "boolean", "default": true },
+    "max_colors": { "type": "integer", "minimum": 1, "maximum": 256, "default": 64 }
+  }
+}
+```
+
+**Ответ:** `data:{context_version, document_id, revision, revision_epoch, state_hash, staged, base_revision, frame_id, frame_index, layer_id, requested_region, region, clipped, size, total_pixels, opaque_pixels, semi_transparent_pixels, transparent_pixels, non_transparent_pixels, coverage_ratio, opaque_bbox, content_bbox, unique_colors, colors, colors_truncated, image, warnings}`; MCP `content` содержит `image` и `resource_link` при `include_image=true`. Ошибки: `DOCUMENT_NOT_FOUND`, `FRAME_NOT_FOUND`, `LAYER_NOT_FOUND`, `INVALID_ARGUMENT`, `OUT_OF_BOUNDS`, `REVISION_CONFLICT`, `LIMIT_EXCEEDED`, `PERMISSION_DENIED`, транзакционные ошибки.
 
 ## 11. Дополнительные инструменты (Batch / History / Tasks)
 

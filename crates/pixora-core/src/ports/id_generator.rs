@@ -7,8 +7,8 @@ use std::sync::Mutex;
 
 use crate::ports::clock::{Clock, SystemClock};
 use crate::util::id::{
-    ArtifactId, CheckpointId, ContentId, ContextId, DocumentId, FrameId, HistoryEntryId, IdKind, LayerId,
-    PaletteId, RequestId, SessionId, SubscriptionId, TagId, TaskId, TransactionId,
+    ArtifactId, CheckpointId, ContentId, ContextId, DocumentId, FrameId, HistoryEntryId, HistoryEpochId,
+    IdKind, LayerId, PaletteId, RequestId, SessionId, SubscriptionId, TagId, TaskId, TransactionId,
 };
 
 /// Generates opaque suffixes for prefixed identifiers.
@@ -91,6 +91,11 @@ pub trait IdGenerator: Send + Sync {
     /// Generates a new request correlation id.
     fn next_request_id(&self) -> RequestId {
         RequestId::from_generated_suffix(&self.next_suffix(IdKind::Request))
+    }
+
+    /// Generates a new history epoch id.
+    fn next_history_epoch_id(&self) -> HistoryEpochId {
+        HistoryEpochId::from_generated_suffix(&self.next_suffix(IdKind::HistoryEpoch))
     }
 }
 

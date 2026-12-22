@@ -228,6 +228,66 @@ impl Default for PreviewPolicy {
     }
 }
 
+/// AI Context API limits: revision ledger, token budgets, delta and visual caps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AiContextPolicy {
+    /// Maximum retained committed revision records per history engine.
+    pub max_revision_history: u32,
+    /// Maximum estimated structural bytes retained in the revision ledger.
+    pub max_revision_history_bytes: u64,
+    /// Default context snapshot token budget.
+    pub default_token_budget: u32,
+    /// Minimum accepted context snapshot token budget.
+    pub min_token_budget: u32,
+    /// Maximum accepted context snapshot token budget.
+    pub max_token_budget: u32,
+    /// Maximum history entries returned in a context snapshot (`detail=full`).
+    pub max_history_entries: u32,
+    /// Maximum palette entries returned in a context snapshot (`detail=full`).
+    pub max_palette_entries: u32,
+    /// Default global change quota for `get_document_changes`.
+    pub default_delta_max_changes: u32,
+    /// Maximum accepted global change quota for `get_document_changes`.
+    pub max_delta_max_changes: u32,
+    /// Maximum palette entry changes reported per palette in a delta.
+    pub max_palette_entry_changes: u32,
+    /// Default maximum colors reported by `inspect_region`.
+    pub default_region_colors: u32,
+    /// Maximum colors accepted by `inspect_region`.
+    pub max_region_colors: u32,
+    /// Maximum pixels rendered/analyzed by `inspect_region`.
+    pub max_region_pixels: u64,
+    /// Maximum pixels rendered/compared by `get_image_diff`.
+    pub max_diff_pixels: u64,
+    /// Default maximum changed regions reported by `get_image_diff`.
+    pub default_max_changed_regions: u32,
+    /// Maximum changed regions accepted/reported by `get_image_diff`.
+    pub max_changed_regions: u32,
+}
+
+impl Default for AiContextPolicy {
+    fn default() -> Self {
+        Self {
+            max_revision_history: 32,
+            max_revision_history_bytes: 64 * 1024 * 1024,
+            default_token_budget: 2000,
+            min_token_budget: 256,
+            max_token_budget: 16_000,
+            max_history_entries: 20,
+            max_palette_entries: 256,
+            default_delta_max_changes: 200,
+            max_delta_max_changes: 1000,
+            max_palette_entry_changes: 32,
+            default_region_colors: 64,
+            max_region_colors: 256,
+            max_region_pixels: 4_194_304,
+            max_diff_pixels: 4_194_304,
+            default_max_changed_regions: 16,
+            max_changed_regions: 64,
+        }
+    }
+}
+
 /// Editing context retention limits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContextPolicy {
@@ -376,6 +436,8 @@ pub struct Policy {
     pub cache: CachePolicy,
     /// Preview render limits.
     pub preview: PreviewPolicy,
+    /// AI Context API limits.
+    pub ai_context: AiContextPolicy,
     /// Editing context policy.
     pub context: ContextPolicy,
     /// Background task policy.
@@ -456,6 +518,24 @@ impl Policy {
                 max_onion_ghosts: 4,
                 max_sheet_frames: 16,
                 sheet_max_pixels: 262_144,
+            },
+            ai_context: AiContextPolicy {
+                max_revision_history: 8,
+                max_revision_history_bytes: 4 * 1024 * 1024,
+                default_token_budget: 800,
+                min_token_budget: 128,
+                max_token_budget: 4000,
+                max_history_entries: 10,
+                max_palette_entries: 64,
+                default_delta_max_changes: 50,
+                max_delta_max_changes: 200,
+                max_palette_entry_changes: 16,
+                default_region_colors: 32,
+                max_region_colors: 64,
+                max_region_pixels: 262_144,
+                max_diff_pixels: 262_144,
+                default_max_changed_regions: 8,
+                max_changed_regions: 16,
             },
             context: ContextPolicy {
                 ttl_ms: 60_000,
@@ -558,6 +638,57 @@ impl Policy {
         require(p.max_onion_ghosts > 0, "preview.max_onion_ghosts")?;
         require(p.max_sheet_frames > 0, "preview.max_sheet_frames")?;
         require(p.sheet_max_pixels > 0, "preview.sheet_max_pixels")?;
+
+        let a = &self.ai_context;
+        require(a.max_revision_history > 0, "ai_context.max_revision_history")?;
+        require(
+            a.max_revision_history_bytes > 0,
+            "ai_context.max_revision_history_bytes",
+        )?;
+        require(a.min_token_budget > 0, "ai_context.min_token_budget")?;
+        require(
+            a.min_token_budget <= a.default_token_budget,
+            "ai_context.default_token_budget",
+        )?;
+        require(
+            a.default_token_budget <= a.max_token_budget,
+            "ai_context.max_token_budget",
+        )?;
+        require(a.max_history_entries > 0, "ai_context.max_history_entries")?;
+        require(a.max_palette_entries > 0, "ai_context.max_palette_entries")?;
+        require(
+            a.default_delta_max_changes > 0,
+            "ai_context.default_delta_max_changes",
+        )?;
+        require(
+            a.default_delta_max_changes <= a.max_delta_max_changes,
+            "ai_context.max_delta_max_changes",
+        )?;
+        require(
+            a.max_palette_entry_changes > 0 && a.max_palette_entry_changes <= a.max_palette_entries,
+            "ai_context.max_palette_entry_changes",
+        )?;
+        require(a.default_region_colors > 0, "ai_context.default_region_colors")?;
+        require(
+            a.default_region_colors <= a.max_region_colors,
+            "ai_context.max_region_colors",
+        )?;
+        require(
+            a.max_region_pixels > 0 && a.max_region_pixels.checked_mul(4).is_some(),
+            "ai_context.max_region_pixels",
+        )?;
+        require(
+            a.max_diff_pixels > 0 && a.max_diff_pixels.checked_mul(4).is_some(),
+            "ai_context.max_diff_pixels",
+        )?;
+        require(
+            a.default_max_changed_regions > 0,
+            "ai_context.default_max_changed_regions",
+        )?;
+        require(
+            a.default_max_changed_regions <= a.max_changed_regions,
+            "ai_context.max_changed_regions",
+        )?;
 
         require(self.context.ttl_ms > 0, "context.ttl_ms")?;
         require(self.context.max_per_document > 0, "context.max_per_document")?;
@@ -682,6 +813,51 @@ impl Policy {
                     ("max_onion_ghosts", self.preview.max_onion_ghosts.into()),
                     ("max_sheet_frames", self.preview.max_sheet_frames.into()),
                     ("sheet_max_pixels", self.preview.sheet_max_pixels.into()),
+                ]),
+            ),
+            (
+                "ai_context",
+                JsonValue::object([
+                    (
+                        "max_revision_history",
+                        self.ai_context.max_revision_history.into(),
+                    ),
+                    (
+                        "max_revision_history_bytes",
+                        self.ai_context.max_revision_history_bytes.into(),
+                    ),
+                    (
+                        "default_token_budget",
+                        self.ai_context.default_token_budget.into(),
+                    ),
+                    ("min_token_budget", self.ai_context.min_token_budget.into()),
+                    ("max_token_budget", self.ai_context.max_token_budget.into()),
+                    ("max_history_entries", self.ai_context.max_history_entries.into()),
+                    ("max_palette_entries", self.ai_context.max_palette_entries.into()),
+                    (
+                        "default_delta_max_changes",
+                        self.ai_context.default_delta_max_changes.into(),
+                    ),
+                    (
+                        "max_delta_max_changes",
+                        self.ai_context.max_delta_max_changes.into(),
+                    ),
+                    (
+                        "max_palette_entry_changes",
+                        self.ai_context.max_palette_entry_changes.into(),
+                    ),
+                    (
+                        "default_region_colors",
+                        self.ai_context.default_region_colors.into(),
+                    ),
+                    ("max_region_colors", self.ai_context.max_region_colors.into()),
+                    ("max_region_pixels", self.ai_context.max_region_pixels.into()),
+                    ("max_diff_pixels", self.ai_context.max_diff_pixels.into()),
+                    (
+                        "default_max_changed_regions",
+                        self.ai_context.default_max_changed_regions.into(),
+                    ),
+                    ("max_changed_regions", self.ai_context.max_changed_regions.into()),
                 ]),
             ),
             (

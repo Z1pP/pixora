@@ -626,6 +626,44 @@ fn all_63_tools_match_direct_application_api() {
             ("scale", 1.into()),
         ]),
     );
+    let ctx = sc.call_ok(
+        "get_document_context",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("detail", "summary".into()),
+        ]),
+    );
+    sc.call_ok(
+        "get_document_changes",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("since_revision", n(&ctx, "data.revision").into()),
+            (
+                "revision_epoch",
+                s(&ctx, "data.revision_epoch").to_string().into(),
+            ),
+            ("since_state_hash", s(&ctx, "data.state_hash").to_string().into()),
+            ("include_history", false.into()),
+        ]),
+    );
+    sc.call_ok(
+        "get_image_diff",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("include_preview", false.into()),
+        ]),
+    );
+    sc.call_ok(
+        "inspect_region",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("x", 0.into()),
+            ("y", 0.into()),
+            ("width", 4.into()),
+            ("height", 4.into()),
+            ("include_image", false.into()),
+        ]),
+    );
 
     sc.call_ok(
         "export_png",
@@ -843,5 +881,5 @@ fn all_63_tools_match_direct_application_api() {
         missing.is_empty() && extra.is_empty(),
         "coverage mismatch: missing={missing:?} extra={extra:?}"
     );
-    assert_eq!(sc.covered.len(), 63);
+    assert_eq!(sc.covered.len(), 67);
 }

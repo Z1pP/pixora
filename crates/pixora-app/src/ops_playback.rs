@@ -801,7 +801,8 @@ pub(crate) fn dispatch(
     params: &JsonValue,
     options: &CallOptions,
 ) -> CoreResult<JsonValue> {
-    match op {
+    let mutates = !matches!(op, "get_playback_state");
+    let result = match op {
         "playback_play" => playback_play(app, params, options),
         "playback_pause" => playback_pause(app, params, options),
         "playback_stop" => playback_stop(app, params, options),
@@ -814,5 +815,9 @@ pub(crate) fn dispatch(
             ErrorCode::UnsupportedOperation,
             format!("Unknown playback operation: {other}"),
         )),
+    };
+    if result.is_ok() && mutates {
+        app.bump_context_seq();
     }
+    result
 }

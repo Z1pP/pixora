@@ -433,7 +433,9 @@ pub(crate) fn create_document(
     doc.validate(&app.policy)?;
     let snapshot = Arc::new(DocumentSnapshot::new(doc));
     let now = app.now_ms();
-    let engine = HistoryEngine::with_clock(snapshot, (*app.policy).clone(), Arc::clone(&app.clock));
+    let epoch = app.ids.next_history_epoch_id();
+    let engine =
+        HistoryEngine::with_clock_and_epoch(snapshot, (*app.policy).clone(), Arc::clone(&app.clock), epoch);
     app.documents.insert(
         document_id.clone(),
         crate::app::DocumentEntry {
@@ -448,6 +450,7 @@ pub(crate) fn create_document(
         },
     );
     app.active_document_id = Some(document_id.clone());
+    app.bump_context_seq();
     let context = app.default_context(&options.principal, &document_id)?;
     app.events.emit(
         "DocumentCreated",
@@ -571,6 +574,7 @@ fn close_document(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions
     if app.active_document_id.as_ref() == Some(&doc_id) {
         app.active_document_id = app.documents.keys().next().cloned();
     }
+    app.bump_context_seq();
     app.events.emit(
         "DocumentClosed",
         crate::events::EventCategory::Document,
@@ -744,6 +748,7 @@ fn create_context(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions
     let expires_at = ctx.expires_at_ms;
     let id = ctx.id.clone();
     app.contexts.insert(id.clone(), ctx);
+    app.bump_context_seq();
     Ok(JsonValue::object([
         ("context_id", id.as_str().to_string().into()),
         ("context", context_value),
@@ -790,6 +795,7 @@ fn update_context(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions
     };
     if existing.expires_at_ms <= now {
         app.contexts.remove(&context_id);
+        app.bump_context_seq();
         return Err(CoreError::new(
             ErrorCode::ContextNotFound,
             format!("Context {context_id} has expired"),
@@ -863,6 +869,7 @@ fn update_context(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions
     let value = context_json(doc, &updated);
     let expires_at = updated.expires_at_ms;
     app.contexts.insert(context_id.clone(), updated);
+    app.bump_context_seq();
     Ok(JsonValue::object([
         ("context_id", context_id.as_str().to_string().into()),
         ("document_id", doc_id.as_str().to_string().into()),
@@ -920,6 +927,7 @@ pub(crate) fn context_color_update(
     }
     updated.expires_at_ms = app.now_ms() + app.policy.context.ttl_ms;
     app.contexts.insert(ctx.id.clone(), updated);
+    app.bump_context_seq();
     Ok(JsonValue::object([
         ("context_id", ctx.id.as_str().to_string().into()),
         ("document_id", doc_id.as_str().to_string().into()),
@@ -961,6 +969,75 @@ fn capabilities(app: &PixoraApp) -> JsonValue {
             app.policy.mcp.confirmation_policy.as_str().into(),
         ),
         ("catalog_version", app.tools.catalog_version().to_string().into()),
+        (
+            "ai_context",
+            JsonValue::object([
+                ("context_version", "1.0".into()),
+                (
+                    "sections",
+                    JsonValue::array(
+                        crate::context::ContextSection::ALL
+                            .iter()
+                            .map(|s| JsonValue::String(s.as_str().to_string())),
+                    ),
+                ),
+                (
+                    "details",
+                    JsonValue::array(["summary", "standard", "full"].into_iter().map(Into::into)),
+                ),
+                ("token_estimator", "pixora-token-v1".into()),
+                (
+                    "default_token_budget",
+                    app.policy.ai_context.default_token_budget.into(),
+                ),
+                ("min_token_budget", app.policy.ai_context.min_token_budget.into()),
+                ("max_token_budget", app.policy.ai_context.max_token_budget.into()),
+                (
+                    "max_revision_history",
+                    app.policy.ai_context.max_revision_history.into(),
+                ),
+                (
+                    "max_revision_history_bytes",
+                    app.policy.ai_context.max_revision_history_bytes.into(),
+                ),
+                (
+                    "default_delta_max_changes",
+                    app.policy.ai_context.default_delta_max_changes.into(),
+                ),
+                (
+                    "max_delta_max_changes",
+                    app.policy.ai_context.max_delta_max_changes.into(),
+                ),
+                (
+                    "max_palette_entry_changes",
+                    app.policy.ai_context.max_palette_entry_changes.into(),
+                ),
+                (
+                    "default_region_colors",
+                    app.policy.ai_context.default_region_colors.into(),
+                ),
+                (
+                    "max_region_colors",
+                    app.policy.ai_context.max_region_colors.into(),
+                ),
+                (
+                    "max_region_pixels",
+                    app.policy.ai_context.max_region_pixels.into(),
+                ),
+                ("max_diff_pixels", app.policy.ai_context.max_diff_pixels.into()),
+                (
+                    "default_max_changed_regions",
+                    app.policy.ai_context.default_max_changed_regions.into(),
+                ),
+                (
+                    "max_changed_regions",
+                    app.policy.ai_context.max_changed_regions.into(),
+                ),
+                ("preview_revisions", true.into()),
+                ("image_diff", true.into()),
+                ("region_inspection", true.into()),
+            ]),
+        ),
     ])
 }
 
@@ -1009,6 +1086,7 @@ pub(crate) fn dispatch(
                 return Err(document_not_found(&doc_id));
             }
             app.active_document_id = Some(doc_id.clone());
+            app.bump_context_seq();
             let now = app.now_ms();
             app.events.emit(
                 "WorkspaceChanged",

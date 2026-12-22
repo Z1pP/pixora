@@ -6,11 +6,12 @@ use std::sync::Arc;
 use crate::document::{compute_state_hash, prune_unreferenced_contents, DocumentSnapshot, DocumentStore};
 use crate::model::Document;
 use crate::policy::Policy;
-use crate::ports::{Clock, SystemClock};
-use crate::util::{CoreError, CoreResult, ErrorCode, HistoryEntryId, JsonValue};
+use crate::ports::{Clock, IdGenerator, SystemClock, SystemIdGenerator};
+use crate::util::{CoreError, CoreResult, ErrorCode, HistoryEntryId, HistoryEpochId, JsonValue};
 
 use super::change::{advance_versions, Change, ChangeSet, DirtySummary};
 use super::checkpoint::{Checkpoint, CheckpointReason, CheckpointStore};
+use super::ledger::{LedgerStats, RevisionKind, RevisionLedger};
 use super::mutator::{merge_change, DocumentMutator};
 use super::transaction::{TransactionScope, TransactionState};
 use super::tree::{HistoryEntry, HistoryOrigin, HistoryTree};
@@ -182,6 +183,7 @@ pub struct HistoryEngine {
     saved_state: SavedState,
     next_entry_seq: u64,
     truncated: bool,
+    revision_ledger: RevisionLedger,
 }
 
 impl std::fmt::Debug for HistoryEngine {
@@ -209,12 +211,33 @@ impl HistoryEngine {
 
     /// Creates an engine with an explicit clock (tests use a deterministic clock).
     pub fn with_clock(snapshot: Arc<DocumentSnapshot>, policy: Policy, clock: Arc<dyn Clock>) -> Self {
+        let epoch = SystemIdGenerator::new().next_history_epoch_id();
+        Self::with_clock_and_epoch(snapshot, policy, clock, epoch)
+    }
+
+    /// Creates an engine with an explicit clock and revision epoch.
+    pub fn with_clock_and_epoch(
+        snapshot: Arc<DocumentSnapshot>,
+        policy: Policy,
+        clock: Arc<dyn Clock>,
+        epoch: HistoryEpochId,
+    ) -> Self {
         let memory_policy = HistoryMemoryPolicy::from_policy(&policy);
         let saved_state = SavedState {
             entry_id: None,
             state_hash: Some(snapshot.state_hash().to_string()),
             lost: false,
         };
+        let mut revision_ledger = RevisionLedger::new(epoch, &policy.ai_context);
+        let now_ms = clock.now_unix_ms();
+        revision_ledger.push(
+            snapshot.revision(),
+            RevisionKind::Initial,
+            None,
+            None,
+            now_ms,
+            Arc::clone(&snapshot),
+        );
         Self {
             store: DocumentStore::from_snapshot(snapshot),
             tree: HistoryTree::new(),
@@ -225,7 +248,33 @@ impl HistoryEngine {
             saved_state,
             next_entry_seq: 0,
             truncated: false,
+            revision_ledger,
         }
+    }
+
+    /// History generation identifier for the revision ledger.
+    pub fn revision_epoch(&self) -> &HistoryEpochId {
+        self.revision_ledger.epoch()
+    }
+
+    /// Bounded revision ledger.
+    pub fn revision_ledger(&self) -> &RevisionLedger {
+        &self.revision_ledger
+    }
+
+    /// Retained committed snapshot for `revision`.
+    pub fn snapshot_at_revision(&self, revision: u64) -> Option<Arc<DocumentSnapshot>> {
+        self.revision_ledger.snapshot_at_revision(revision)
+    }
+
+    /// Contiguous retained revision range `(oldest, current)`.
+    pub fn retained_revision_range(&self) -> Option<(u64, u64)> {
+        self.revision_ledger.retained_range()
+    }
+
+    /// Revision ledger diagnostics.
+    pub fn ledger_stats(&self) -> LedgerStats {
+        self.revision_ledger.stats()
     }
 
     /// Current committed snapshot.
@@ -580,6 +629,14 @@ impl HistoryEngine {
         }
 
         self.store.replace(Arc::clone(&new_snapshot));
+        self.revision_ledger.push(
+            new_revision,
+            RevisionKind::Commit,
+            entry_id.clone(),
+            Some(changeset.dirty.clone()),
+            now_ms,
+            Arc::clone(&new_snapshot),
+        );
         scope.mark_committed();
 
         if new_entry_created {
@@ -628,7 +685,15 @@ impl HistoryEngine {
         advance_versions(&mut versions, &entry.changes, &new_doc);
         let state_hash = compute_state_hash(&new_doc);
         let snapshot = Arc::new(DocumentSnapshot::from_parts(new_doc, versions, state_hash));
-        self.store.replace(snapshot);
+        self.store.replace(Arc::clone(&snapshot));
+        self.revision_ledger.push(
+            new_revision,
+            RevisionKind::Redo,
+            Some(entry.id.clone()),
+            Some(entry.dirty.clone()),
+            self.clock.now_unix_ms(),
+            snapshot,
+        );
         self.tree.set_current(Some(entry.id.clone()));
         self.tree.prefer(entry.parent_id.clone(), entry.id.clone());
         Ok(UndoRedoOutcome {
@@ -663,7 +728,15 @@ impl HistoryEngine {
         advance_versions(&mut versions, &entry.changes, &new_doc);
         let state_hash = compute_state_hash(&new_doc);
         let snapshot = Arc::new(DocumentSnapshot::from_parts(new_doc, versions, state_hash));
-        self.store.replace(snapshot);
+        self.store.replace(Arc::clone(&snapshot));
+        self.revision_ledger.push(
+            new_revision,
+            RevisionKind::Undo,
+            Some(entry.id.clone()),
+            Some(entry.dirty.clone()),
+            self.clock.now_unix_ms(),
+            snapshot,
+        );
         self.tree.set_current(entry.parent_id.clone());
         Ok(UndoRedoOutcome {
             direction: UndoRedoDirection::Undo,

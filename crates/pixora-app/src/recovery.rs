@@ -335,6 +335,7 @@ pub(crate) fn restore(
         entry.modified_at_ms = now;
         entry.engine.mark_unsaved();
     }
+    app.bump_context_seq();
     // The old journal entry is replaced by a new one bound to the fresh doc id.
     remove_files(&journal_dir, &entry_id);
     let _ = write_snapshot(app, &new_doc_id);

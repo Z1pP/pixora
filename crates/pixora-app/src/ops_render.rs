@@ -220,7 +220,7 @@ fn render_tiles(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions) 
     let include_reference = bool_or(options_obj, "include_reference_layers", false)?;
     let allow_pass_through = bool_or(options_obj, "allow_pass_through", true)?;
     let onion: Option<OnionSkinOptions> =
-        parse_onion_value(app, &doc, options_obj.get("onion_skin"), "frame")?;
+        parse_onion_value(&app.policy, &doc, options_obj.get("onion_skin"), "frame")?;
 
     let has_tiles = params.get("tiles").is_some_and(|v| !v.is_null());
     let has_region = params.get("region").is_some_and(|v| !v.is_null());
