@@ -28,6 +28,7 @@
 | MCP Hardening Stage 5 | Operation Plan / commit planner (dry-run, impact/preview, guarded apply) | **Завершён** | [STAGE5_OPERATION_PLAN_REPORT.md](STAGE5_OPERATION_PLAN_REPORT.md), [STAGE5_OPERATION_PLAN_SPEC.md](STAGE5_OPERATION_PLAN_SPEC.md) |
 | MCP Hardening Stage 6 | MCP resources/prompts для AI Context (context resource, query, 8 промптов) | **Завершён** | [STAGE6_MCP_CONTEXT_RESOURCES_REPORT.md](STAGE6_MCP_CONTEXT_RESOURCES_REPORT.md), [STAGE6_MCP_CONTEXT_RESOURCES_SPEC.md](STAGE6_MCP_CONTEXT_RESOURCES_SPEC.md) |
 | MCP Hardening Stage 7 | AI Context E2E hardening & acceptance (MCP/stdio/HTTP, attached, fault matrix, two-phase concurrency, manual benchmarks) | **Завершён** | [STAGE7_AI_CONTEXT_HARDENING_REPORT.md](STAGE7_AI_CONTEXT_HARDENING_REPORT.md), [STAGE7_AI_CONTEXT_HARDENING_SPEC.md](STAGE7_AI_CONTEXT_HARDENING_SPEC.md), [STAGE7_AI_CONTEXT_ACCEPTANCE_MATRIX.md](STAGE7_AI_CONTEXT_ACCEPTANCE_MATRIX.md) |
+| MCP Hardening Stage 8 | Live-уведомления AI Context и lease-события (`EditingContextChanged`, адресные MCP-подписки) | **Завершён** | [STAGE8_LIVE_CONTEXT_NOTIFICATIONS_REPORT.md](STAGE8_LIVE_CONTEXT_NOTIFICATIONS_REPORT.md), [STAGE8_LIVE_CONTEXT_NOTIFICATIONS_SPEC.md](STAGE8_LIVE_CONTEXT_NOTIFICATIONS_SPEC.md) |
 
 ---
 

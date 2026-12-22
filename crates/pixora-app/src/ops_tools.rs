@@ -661,6 +661,7 @@ fn begin_tool_session(
     {
         data.insert("view_intent", intent);
     }
+    app.emit_context_changed(&doc_id, "tool_session_started");
     Ok(data)
 }
 
@@ -949,6 +950,7 @@ fn tool_end(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions) -> C
         // Read-only tools: zoom returns a ViewIntent; eyedropper picks a colour.
         if tool_id == "zoom" {
             let intent = build_view_intent(&stored_params, &points);
+            app.emit_context_changed(&document_id, "tool_session_ended");
             return Ok(JsonValue::object([
                 ("session_id", session_id.as_str().to_string().into()),
                 ("tool_id", tool_id.clone().into()),
@@ -970,6 +972,7 @@ fn tool_end(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions) -> C
             }
             strip_keys(&mut sample_params, &["pointer", "event", "modifiers"]);
             let sample = mutations::read_only_ops(app, "sample_color", &sample_params, options)?;
+            app.emit_context_changed(&document_id, "tool_session_ended");
             return Ok(JsonValue::object([
                 ("session_id", session_id.as_str().to_string().into()),
                 ("tool_id", tool_id.clone().into()),
@@ -978,6 +981,7 @@ fn tool_end(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions) -> C
                 ("no_change", true.into()),
             ]));
         }
+        app.emit_context_changed(&document_id, "tool_session_ended");
         return Ok(JsonValue::object([
             ("session_id", session_id.as_str().to_string().into()),
             ("tool_id", tool_id.clone().into()),
@@ -1059,6 +1063,7 @@ fn tool_end(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions) -> C
         .get("no_change")
         .and_then(JsonValue::as_bool)
         .unwrap_or(false);
+    app.emit_context_changed(&document_id, "tool_session_ended");
     Ok(JsonValue::object([
         ("session_id", session_id.as_str().to_string().into()),
         ("tool_id", tool_id.into()),
@@ -1106,6 +1111,8 @@ fn tool_cancel(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions) -
             .and_then(JsonValue::as_i64)
             .unwrap_or(revision as i64) as u64;
     }
+    let doc_id = runtime.document_id.clone();
+    app.emit_context_changed(&doc_id, "tool_session_cancelled");
     Ok(JsonValue::object([
         ("session_id", session_id.as_str().to_string().into()),
         ("tool_id", runtime.tool_id.into()),

@@ -375,6 +375,26 @@ impl PixoraApp {
         self.context_seq = self.context_seq.saturating_add(1);
     }
 
+    /// Emits a safe `EditingContextChanged` event (reason only; no colors,
+    /// context/principal/tool ids or other ephemeral values).
+    pub(crate) fn emit_context_changed(&mut self, doc_id: &DocumentId, reason: &str) {
+        let now = self.now_ms();
+        let revision = self
+            .documents
+            .get(doc_id)
+            .map(|entry| entry.engine.snapshot().revision());
+        self.events.emit(
+            "EditingContextChanged",
+            EventCategory::Document,
+            now,
+            Some(doc_id.clone()),
+            revision,
+            None,
+            None,
+            JsonValue::object([("reason", reason.into())]),
+        );
+    }
+
     /// Audit trail snapshot (oldest first).
     pub fn audit_records(&self) -> &[AuditRecord] {
         &self.audit
