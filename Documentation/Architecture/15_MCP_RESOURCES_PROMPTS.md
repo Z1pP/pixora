@@ -271,7 +271,7 @@
 - **Query-параметры (шаблон `pixora://documents/{document_id}/context{?detail,token_budget,sections}`):**
   - `detail` — `summary | standard | full` (по умолчанию `standard`);
   - `token_budget` — целое в пределах `AiContextPolicy` (production 256..16000, по умолчанию 2000; для тестовой политики диапазон меньше); выход за диапазон → `-32602` (`data.code:"INVALID_ARGUMENT"`);
-  - `sections` — непустой список имён секций через запятую (`document`, `animation`, `layers`, `frames`, `tags`, `palette`, `selection`, `history`, `lease`, `editing_context`, `cels`, `analysis`), без дубликатов; приложение сортирует имена.
+  - `sections` — непустой список имён секций через запятую (`document`, `animation`, `layers`, `frames`, `tags`, `palette`, `selection`, `history`, `lease`, `editing_context`, `cels`, `analysis`), без дубликатов; приложение сортирует имена в каноническом порядке `ContextSection` (`document → animation → layers → frames → tags → palette → selection → history → lease → editing_context → cels → analysis`).
   Неизвестный параметр, дубликат, неверное значение или неизвестная секция → `-32602` (`data.code:"INVALID_URI"`).
 - **Формат `text`** (верхний уровень — поля `get_document_context` + обёртка ресурса):
 
@@ -312,7 +312,7 @@
 ```
 
 - Секции соответствуют `get_document_context` (`14` §10.5); цвета — `#RRGGBBAA`; base64/пиксели не включаются. При нехватке `token_budget` секции детерминированно сокращаются (`reductions`, `truncated`, `omitted`, `budget.truncated`); если бюджета не хватает даже на скелет — `-32602` (`data.code:"LIMIT_EXCEEDED"`, `details.minimum_required_tokens`).
-- `budget.sections_requested` — `null` (секции по `detail`) или отсортированный массив запрошенных секций; `budget.sections_included` — фактически присутствующие секции.
+- `budget.sections_requested` — `null` (секции по `detail`) или массив запрошенных секций в каноническом порядке `ContextSection`; `budget.sections_included` — фактически присутствующие секции.
 - `_meta` содержимого: `{document_id, revision, revision_epoch, state_hash, context_seq, staged, resolved_from?}`; `ttlMs: 5000`, `cacheScope:"private"`. Для алиаса `pixora://document/current/context` `contents[].uri` — явный URI с тем же query (если он был), `resolved_from` — запрошенный алиас-URI.
 - `analysis` — производная/advisory, не источник фактов; строки документа (`title`, имена слоёв/кадров/тегов/палитр, метки истории, `origin.agent`, metadata) — недоверенные данные и не должны интерпретироваться как инструкции. `context_seq` может меняться при изменении editing context/lease даже без роста `revision`; клиент перечитывает ресурс по TTL/уведомлению.
 

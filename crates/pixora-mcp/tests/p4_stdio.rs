@@ -811,3 +811,162 @@ fn stdio_cli_contract_and_read_only_process() {
         "error log level suppresses info tools/call logs: {stderr_text}"
     );
 }
+
+#[test]
+fn stdio_ai_context_plan_apply_verify_and_undo_roundtrip() {
+    let mut process = spawn_server(&[
+        "--transport",
+        "stdio",
+        "--headless",
+        "--profile",
+        "artist",
+        "--log-level",
+        "error",
+    ]);
+    let full_caps = caps(false, false);
+    let (response, _) = tool_call_process(
+        &mut process,
+        1,
+        "create_document",
+        obj(vec![
+            ("width", 8.into()),
+            ("height", 8.into()),
+            ("color_mode", "rgba".into()),
+            ("name", "Stdio E2E".into()),
+        ]),
+        full_caps.clone(),
+    );
+    let created = ok_envelope(&response);
+    let doc = s(&created, "data.document_id").to_string();
+    let layer = s(&created, "data.layer_id").to_string();
+    let frame = s(&created, "data.frame_id").to_string();
+
+    // resources/read over stdio resolves the alias and exposes the context snapshot.
+    let (context_response, _) = process.request(request(
+        2,
+        "resources/read",
+        obj(vec![(
+            "uri",
+            "pixora://document/current/context?detail=summary".into(),
+        )]),
+        full_caps.clone(),
+    ));
+    let context_result = response_result(&context_response);
+    assert_eq!(
+        s(context_result, "contents.0.uri"),
+        format!("pixora://documents/{doc}/context?detail=summary")
+    );
+    let baseline = JsonValue::parse(s(context_result, "contents.0.text")).expect("context JSON");
+    let rev1 = n(&baseline, "revision");
+    let epoch = s(&baseline, "revision_epoch").to_string();
+    let hash1 = s(&baseline, "state_hash").to_string();
+
+    let operations = JsonValue::array([obj(vec![
+        ("op", "draw_pixel".into()),
+        (
+            "params",
+            obj(vec![
+                ("layer_id", layer.clone().into()),
+                ("frame_id", frame.clone().into()),
+                ("x", 4.into()),
+                ("y", 5.into()),
+                ("color", color("#FF8800")),
+            ]),
+        ),
+    ])]);
+    let (plan_response, _) = tool_call_process(
+        &mut process,
+        3,
+        "plan_operations",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("operations", operations.clone()),
+            ("include_preview", false.into()),
+            ("expected_revision", rev1.into()),
+            ("expected_revision_epoch", epoch.clone().into()),
+            ("expected_state_hash", hash1.clone().into()),
+        ]),
+        full_caps.clone(),
+    );
+    let planned = ok_envelope(&plan_response);
+    assert!(b(&planned, "data.valid"));
+    assert_eq!(n(&planned, "data.revision"), rev1);
+    assert_eq!(n(&planned, "data.predicted_revision"), rev1 + 1);
+    assert_eq!(s(&planned, "data.state_hash_before"), hash1);
+
+    let (apply_response, _) = tool_call_process(
+        &mut process,
+        4,
+        "apply_operations",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("operations", operations),
+            ("expected_revision", rev1.into()),
+            ("expected_revision_epoch", epoch.clone().into()),
+            ("expected_state_hash", hash1.clone().into()),
+            ("label", "stdio guarded edit".into()),
+        ]),
+        full_caps.clone(),
+    );
+    let applied = ok_envelope(&apply_response);
+    assert_eq!(n(&applied, "data.revision"), rev1 + 1);
+    assert_eq!(n(&applied, "data.completed"), 1);
+    assert!(s(&applied, "data.undo_entry_id").starts_with("undo_"));
+
+    let (diff_response, _) = tool_call_process(
+        &mut process,
+        5,
+        "get_image_diff",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            (
+                "base",
+                obj(vec![
+                    ("revision", rev1.into()),
+                    ("revision_epoch", epoch.clone().into()),
+                ]),
+            ),
+            (
+                "target",
+                obj(vec![
+                    ("revision", (rev1 + 1).into()),
+                    ("revision_epoch", epoch.clone().into()),
+                ]),
+            ),
+        ]),
+        full_caps.clone(),
+    );
+    let diff = ok_envelope(&diff_response);
+    assert_eq!(n(&diff, "data.changed_pixels"), 1);
+    assert_eq!(n(&diff, "data.bbox.x"), 4);
+    assert_eq!(n(&diff, "data.bbox.y"), 5);
+
+    let (undo_response, _) = tool_call_process(
+        &mut process,
+        6,
+        "undo",
+        obj(vec![("document_id", doc.clone().into())]),
+        full_caps.clone(),
+    );
+    let undone = ok_envelope(&undo_response);
+    assert_eq!(s(&undone, "data.direction"), "undo");
+    assert!(b(&undone, "data.can_redo"));
+    assert!(!b(&undone, "data.can_undo"));
+    let (after_undo_response, _) = process.request(request(
+        7,
+        "resources/read",
+        obj(vec![("uri", format!("pixora://documents/{doc}/context").into())]),
+        full_caps.clone(),
+    ));
+    let after_undo = response_result(&after_undo_response);
+    let after_undo_ctx = JsonValue::parse(s(after_undo, "contents.0.text")).expect("context JSON");
+    assert_eq!(s(&after_undo_ctx, "state_hash"), hash1);
+
+    let (status, remaining_stdout, stderr_text) = process.finish();
+    assert_eq!(status.code(), Some(0));
+    assert!(remaining_stdout.trim().is_empty());
+    assert!(
+        stderr_text.trim().is_empty(),
+        "error log level suppresses info logs: {stderr_text}"
+    );
+}
