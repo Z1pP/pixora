@@ -27,6 +27,7 @@
 | MCP Hardening Stage 4 | AI Context API (facts/delta/visual context, revision ledger/epoch, two-phase) | **Завершён** | [AI_CONTEXT_API_STAGE4_REPORT.md](AI_CONTEXT_API_STAGE4_REPORT.md), [STAGE4_AI_CONTEXT_API_SPEC.md](STAGE4_AI_CONTEXT_API_SPEC.md) |
 | MCP Hardening Stage 5 | Operation Plan / commit planner (dry-run, impact/preview, guarded apply) | **Завершён** | [STAGE5_OPERATION_PLAN_REPORT.md](STAGE5_OPERATION_PLAN_REPORT.md), [STAGE5_OPERATION_PLAN_SPEC.md](STAGE5_OPERATION_PLAN_SPEC.md) |
 | MCP Hardening Stage 6 | MCP resources/prompts для AI Context (context resource, query, 8 промптов) | **Завершён** | [STAGE6_MCP_CONTEXT_RESOURCES_REPORT.md](STAGE6_MCP_CONTEXT_RESOURCES_REPORT.md), [STAGE6_MCP_CONTEXT_RESOURCES_SPEC.md](STAGE6_MCP_CONTEXT_RESOURCES_SPEC.md) |
+| MCP Hardening Stage 7 | AI Context E2E hardening & acceptance (MCP/stdio/HTTP, attached, fault matrix, two-phase concurrency, manual benchmarks) | **Завершён** | [STAGE7_AI_CONTEXT_HARDENING_REPORT.md](STAGE7_AI_CONTEXT_HARDENING_REPORT.md), [STAGE7_AI_CONTEXT_HARDENING_SPEC.md](STAGE7_AI_CONTEXT_HARDENING_SPEC.md), [STAGE7_AI_CONTEXT_ACCEPTANCE_MATRIX.md](STAGE7_AI_CONTEXT_ACCEPTANCE_MATRIX.md) |
 
 ---
 

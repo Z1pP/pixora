@@ -572,6 +572,15 @@ pixora-mcp
 
 ---
 
+## 18. Stage 7 — AI Context E2E hardening & acceptance
+
+- **Без изменений production-кода/контракта:** каталог 68 инструментов, 126 операций, 9 шаблонов ресурсов, 8 промптов; hardening подтвердил корректность Stages 4–6 под сбоями и конкурентной нагрузкой.
+- **E2E-покрытие:** `pixora-mcp/tests/p17_ai_context_e2e.rs` (in-memory workflow с prompt/context/plan/preview/apply/diff/inspect/undo/redo, fault injection с UI lease/takeover, `resync_required`, malformed query, loopback HTTP), `p4_stdio.rs` (+1 stdio-тест реального бинаря), `pixora-desktop/tests/p15_attached_ai_workflow.rs` (shared Desktop AppHost, параллельные reader-клиенты во время commit, admin/editor lease-конфликт и takeover), `pixora-app/tests/p16_ai_context_acceptance.rs` (48-кейсовая матрица контекста, malformed plan/guard matrix без побочных эффектов, истёкшие транзакции, двухфазная `Send`-изоляция в потоках).
+- **Benchmarks:** `pixora-app/tests/p16_ai_context_benchmarks.rs` — ручной ignored smoke-benchmark (128×128, 4 слоя/4 кадра) для context/delta/planner/inspect_region/historical image diff; числа и ограничения — в `STAGE7_AI_CONTEXT_HARDENING_REPORT.md`.
+- **Матрица/отчёт:** `STAGE7_AI_CONTEXT_ACCEPTANCE_MATRIX.md` (A01–A13), `STAGE7_AI_CONTEXT_HARDENING_SPEC.md`, `STAGE7_AI_CONTEXT_HARDENING_REPORT.md`.
+
+---
+
 ## 15. Связанные ADR
 
 ADR-0010 (MCP: ревизия `2026-07-28`, stateless handles, тонкий адаптер, stdio/Streamable HTTP, legacy-слой, Tasks extension, MRTR), ADR-0009 (Application API/AppHost), ADR-0011 (синхронизация UI/MCP, lease, takeover), ADR-0005 (транзакции/TTL/идемпотентность), ADR-0015 (preview), ADR-0016 (расширяемость каталога инструментов/ресурсов).
