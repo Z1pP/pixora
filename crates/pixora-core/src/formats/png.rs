@@ -6,8 +6,8 @@
 //! rejected with `FORMAT_UNSUPPORTED`.
 //!
 //! Writer: RGBA8 (type 6), RGB8 (type 2), Indexed8 (type 3 + PLTE/tRNS) and
-//! Grayscale/GrayAlpha (types 0/4), filter type 0, deterministic stored
-//! DEFLATE.
+//! Grayscale/GrayAlpha (types 0/4), filter type 0, deterministic DEFLATE
+//! (LZ77 + fixed/dynamic Huffman).
 
 use std::collections::BTreeMap;
 

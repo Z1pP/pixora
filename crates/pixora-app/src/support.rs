@@ -1,10 +1,11 @@
-//! Deterministic minimal RGBA8 PNG encoder (stored DEFLATE) and base64 helper
-//! used by the Preview API.
+//! Deterministic minimal RGBA8 PNG encoder (DEFLATE via `pixora-core`) and
+//! base64 helper used by the Preview API.
 //!
-//! The encoder is intentionally dependency-free and byte-deterministic: every
-//! input produces the same PNG bytes on every platform. A full PNG adapter
-//! (decoding, filters/compression levels, indexed output) belongs to the File
-//! Format Engine (P6).
+//! The encoder is byte-deterministic: every input produces the same PNG bytes on
+//! every platform. Full PNG encoding/decoding for exports belongs to the File
+//! Format Engine (`pixora-core::formats::png`).
+
+use pixora_core::formats::compression::zlib_compress;
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 
@@ -160,16 +161,6 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-fn adler32(bytes: &[u8]) -> u32 {
-    let mut a: u32 = 1;
-    let mut b: u32 = 0;
-    for &byte in bytes {
-        a = (a + u32::from(byte)) % 65_521;
-        b = (b + a) % 65_521;
-    }
-    (b << 16) | a
-}
-
 fn write_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&(data.len() as u32).to_be_bytes());
     out.extend_from_slice(kind);
@@ -178,33 +169,6 @@ fn write_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     crc_input.extend_from_slice(kind);
     crc_input.extend_from_slice(data);
     out.extend_from_slice(&crc32(&crc_input).to_be_bytes());
-}
-
-fn zlib_stored(raw: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(raw.len() + 16 + raw.len() / 65_535 * 5);
-    // CMF=0x78 (deflate, 32K window), FLG=0x01 (check bits; no dict/fast level).
-    out.push(0x78);
-    out.push(0x01);
-    if raw.is_empty() {
-        out.push(0x01);
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0xFFFFu16.to_le_bytes());
-    } else {
-        let mut offset = 0usize;
-        while offset < raw.len() {
-            let end = (offset + 65_535).min(raw.len());
-            let chunk = &raw[offset..end];
-            let last = end == raw.len();
-            out.push(if last { 0x01 } else { 0x00 });
-            let len = chunk.len() as u16;
-            out.extend_from_slice(&len.to_le_bytes());
-            out.extend_from_slice(&(!len).to_le_bytes());
-            out.extend_from_slice(chunk);
-            offset = end;
-        }
-    }
-    out.extend_from_slice(&adler32(raw).to_be_bytes());
-    out
 }
 
 /// Encodes straight RGBA8 pixels as a minimal deterministic PNG file.
@@ -219,7 +183,7 @@ pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
         let start = y * row_bytes;
         raw.extend_from_slice(&rgba[start..start + row_bytes]);
     }
-    let idat = zlib_stored(&raw);
+    let idat = zlib_compress(&raw);
     let mut ihdr = Vec::with_capacity(13);
     ihdr.extend_from_slice(&width.to_be_bytes());
     ihdr.extend_from_slice(&height.to_be_bytes());
@@ -333,7 +297,10 @@ mod tests {
     #[test]
     fn crc_and_adler_match_known_vectors() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
-        assert_eq!(adler32(b"Wikipedia"), 0x11E6_0398);
+        assert_eq!(
+            pixora_core::formats::compression::adler32(b"Wikipedia"),
+            0x11E6_0398
+        );
     }
 
     #[test]

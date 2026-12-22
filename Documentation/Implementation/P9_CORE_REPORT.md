@@ -1,5 +1,7 @@
 # Отчёт этапа P9 — Integration · Hardening · Release
 
+> **Обновление Stage 9:** ограничение stored DEFLATE закрыто — `.pixora`/PNG/ASE/preview используют реальный DEFLATE (LZ77 + fixed/dynamic Huffman), см. [`STAGE9_DEFLATE_ENCODER_REPORT.md`](STAGE9_DEFLATE_ENCODER_REPORT.md). Остальные ограничения P9 в силе.
+
 - **Дата:** 20.12.2026
 - **Статус:** завершён (задачи P9-01…P9-08 закрыты; остаточные отклонения зафиксированы в §5)
 - **Основание:** [`P9_PLAN.md`](P9_PLAN.md), `Documentation/Architecture/21_DEVELOPMENT_ROADMAP.md` (§P9), `01_SYSTEM_DESIGN.md`, `12_APPLICATION_API.md`, `13_MCP_ARCHITECTURE.md`, `16_MCP_SECURITY.md`, `17_UI_ARCHITECTURE.md`, `18_PERFORMANCE_ARCHITECTURE.md`, `19_TESTING_ARCHITECTURE.md` (§8–9)
