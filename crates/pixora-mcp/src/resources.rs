@@ -44,6 +44,7 @@ enum ResourceKind {
     Metadata,
     Preview,
     History,
+    Context,
 }
 
 #[derive(Clone, Debug)]
@@ -66,6 +67,7 @@ fn parse_kind(segment: &str, allow_history: bool) -> Result<ResourceKind, String
         "metadata" => Ok(ResourceKind::Metadata),
         "preview" => Ok(ResourceKind::Preview),
         "history" if allow_history => Ok(ResourceKind::History),
+        "context" => Ok(ResourceKind::Context),
         other => Err(format!("unknown resource kind: {other}")),
     }
 }
@@ -107,8 +109,8 @@ fn parse_resource_uri(uri: &str) -> Result<ResourceTarget, String> {
             } else {
                 return Err("invalid document alias path".into());
             };
-            if query.is_some() && kind != ResourceKind::Preview {
-                return Err("query parameters are only allowed for preview".into());
+            if query.is_some() && !matches!(kind, ResourceKind::Preview | ResourceKind::Context) {
+                return Err("query parameters are only allowed for preview and context".into());
             }
             Ok(ResourceTarget::Document {
                 doc: "active".into(),
@@ -127,8 +129,8 @@ fn parse_resource_uri(uri: &str) -> Result<ResourceTarget, String> {
             } else {
                 parse_kind(segments[1], true)?
             };
-            if query.is_some() && kind != ResourceKind::Preview {
-                return Err("query parameters are only allowed for preview".into());
+            if query.is_some() && !matches!(kind, ResourceKind::Preview | ResourceKind::Context) {
+                return Err("query parameters are only allowed for preview and context".into());
             }
             Ok(ResourceTarget::Document {
                 doc,
@@ -166,6 +168,74 @@ fn parse_preview_query(query: &str) -> Result<JsonValue, String> {
             return Err(format!("duplicate query parameter: {key}"));
         }
         out.insert(key.to_string(), number);
+    }
+    Ok(out)
+}
+
+const CONTEXT_SECTIONS: &[&str] = &[
+    "document",
+    "animation",
+    "layers",
+    "frames",
+    "tags",
+    "palette",
+    "selection",
+    "history",
+    "lease",
+    "editing_context",
+    "cels",
+    "analysis",
+];
+
+fn parse_context_query(query: &str) -> Result<JsonValue, String> {
+    let mut out = JsonValue::empty_object();
+    if query.is_empty() {
+        return Ok(out);
+    }
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            return Err("empty query pair".into());
+        }
+        let Some((key, value)) = pair.split_once('=') else {
+            return Err("query item must be key=value".into());
+        };
+        if out.get(key).is_some() {
+            return Err(format!("duplicate query parameter: {key}"));
+        }
+        match key {
+            "detail" => {
+                if !matches!(value, "summary" | "standard" | "full") {
+                    return Err("query parameter detail must be one of summary, standard, full".into());
+                }
+                out.insert(key.to_string(), JsonValue::String(value.to_string()));
+            }
+            "token_budget" => {
+                let Ok(number) = value.parse::<i64>() else {
+                    return Err("query parameter token_budget must be an integer".into());
+                };
+                if number <= 0 {
+                    return Err("query parameter token_budget must be positive".into());
+                }
+                out.insert(key.to_string(), number);
+            }
+            "sections" => {
+                if value.is_empty() {
+                    return Err("query parameter sections must be a comma-separated list".into());
+                }
+                let mut sections: Vec<JsonValue> = Vec::new();
+                for name in value.split(',') {
+                    if !CONTEXT_SECTIONS.contains(&name) {
+                        return Err(format!("unsupported context section: {name}"));
+                    }
+                    if sections.iter().any(|existing| existing.as_str() == Some(name)) {
+                        return Err(format!("duplicate context section: {name}"));
+                    }
+                    sections.push(JsonValue::String(name.to_string()));
+                }
+                out.insert(key.to_string(), JsonValue::Array(sections));
+            }
+            other => return Err(format!("unsupported context query parameter: {other}")),
+        }
     }
     Ok(out)
 }
@@ -249,6 +319,13 @@ fn document_resource_specs(doc_id: &str) -> Vec<(String, &'static str, &'static 
             JSON_MIME,
             0.3,
         ),
+        (
+            format!("{base}/context"),
+            "context",
+            "Document AI context",
+            JSON_MIME,
+            0.9,
+        ),
     ]
 }
 
@@ -294,6 +371,13 @@ fn alias_resource_specs() -> Vec<(String, &'static str, &'static str, &'static s
             "preview",
             "Current document preview",
             PNG_MIME,
+            0.9,
+        ),
+        (
+            "pixora://document/current/context".into(),
+            "context",
+            "Current document AI context",
+            JSON_MIME,
             0.9,
         ),
     ]
@@ -354,7 +438,7 @@ fn resource_api_error(id: &JsonValue, uri: Option<&str>, failure: &ApiFailure) -
                 ("message", failure.message.clone().into()),
                 (
                     "hint",
-                    "Use the corresponding export or get_artifact tool with explicit limits.".into(),
+                    "Reduce the requested scope or use the corresponding tool with explicit limits.".into(),
                 ),
             ]);
             if let Some(details) = &failure.details {
@@ -391,16 +475,18 @@ fn resource_api_error(id: &JsonValue, uri: Option<&str>, failure: &ApiFailure) -
                 ("message", failure.message.clone().into()),
             ])),
         ),
-        "INVALID_ARGUMENT" | "INVALID_COORDINATES" | "OUT_OF_BOUNDS" => error_response(
-            id.clone(),
-            INVALID_PARAMS,
-            "Invalid params",
-            Some(JsonValue::object([
-                ("uri", uri_value),
-                ("code", "INVALID_ARGUMENT".into()),
-                ("message", failure.message.clone().into()),
-            ])),
-        ),
+        "INVALID_ARGUMENT" | "INVALID_COORDINATES" | "OUT_OF_BOUNDS" | "VALUE_OUT_OF_RANGE" => {
+            error_response(
+                id.clone(),
+                INVALID_PARAMS,
+                "Invalid params",
+                Some(JsonValue::object([
+                    ("uri", uri_value),
+                    ("code", "INVALID_ARGUMENT".into()),
+                    ("message", failure.message.clone().into()),
+                ])),
+            )
+        }
         _ => error_response(
             id.clone(),
             INTERNAL_ERROR,
@@ -657,6 +743,13 @@ impl McpServer {
                 "document_history",
                 "Document history",
                 "Undo/Redo state and newest history entries on the current branch.",
+                JSON_MIME,
+            ),
+            template(
+                "pixora://documents/{document_id}/context{?detail,token_budget,sections}",
+                "document_context",
+                "Document AI context",
+                "Compact deterministic AI context snapshot with revision/epoch/state hash/context_seq; query selects detail, token budget and sections.",
                 JSON_MIME,
             ),
             template(
@@ -1086,6 +1179,56 @@ impl McpServer {
                 }
                 let fields = meta_fields([("document_id", doc_id.into()), ("revision", revision)]);
                 Ok(json_resource(resolved, value, fields, 5_000))
+            }
+            ResourceKind::Context => {
+                let mut args = JsonValue::object([("document_id", doc_param.into())]);
+                if let Some(query) = query {
+                    let parsed = parse_context_query(query).map_err(|reason| ApiFailure {
+                        code: "INVALID_URI".into(),
+                        message: reason,
+                        details: None,
+                        retryable: false,
+                    })?;
+                    if let Some(obj) = args.as_object_mut() {
+                        if let Some(map) = parsed.as_object() {
+                            for (key, value) in map {
+                                obj.insert(key.clone(), value.clone());
+                            }
+                        }
+                    }
+                }
+                let data = self.api_data("get_document_context", args, meta)?;
+                let doc_id = data
+                    .get("document_id")
+                    .and_then(JsonValue::as_str)
+                    .unwrap_or(doc_param)
+                    .to_string();
+                let revision = data.get("revision").cloned().unwrap_or(JsonValue::Null);
+                let revision_epoch = data.get("revision_epoch").cloned().unwrap_or(JsonValue::Null);
+                let state_hash = data.get("state_hash").cloned().unwrap_or(JsonValue::Null);
+                let context_seq = data.get("context_seq").cloned().unwrap_or(JsonValue::Null);
+                let staged = data.get("staged").cloned().unwrap_or(JsonValue::Bool(false));
+                let suffix = query
+                    .filter(|q| !q.is_empty())
+                    .map_or(String::new(), |q| format!("?{q}"));
+                let resolved = format!("pixora://documents/{doc_id}/context{suffix}");
+                let mut value = data;
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("resource".to_string(), JsonValue::String("context".into()));
+                    obj.insert("resolved_uri".to_string(), JsonValue::String(resolved.clone()));
+                }
+                let mut fields = vec![
+                    ("document_id", doc_id.clone().into()),
+                    ("revision", revision),
+                    ("revision_epoch", revision_epoch),
+                    ("state_hash", state_hash),
+                    ("context_seq", context_seq),
+                    ("staged", staged),
+                ];
+                if is_alias || requested_uri != resolved {
+                    fields.push(("resolved_from", requested_uri.into()));
+                }
+                Ok(json_resource(resolved, value, meta_fields(fields), 5_000))
             }
         }
     }

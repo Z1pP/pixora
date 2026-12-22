@@ -26,6 +26,7 @@
 | MCP Hardening Stage 3 | Attached RPC Concurrency & Reliability (post-1.0) | **Завершён** | [MCP_SECURITY_STAGE3_REPORT.md](MCP_SECURITY_STAGE3_REPORT.md) |
 | MCP Hardening Stage 4 | AI Context API (facts/delta/visual context, revision ledger/epoch, two-phase) | **Завершён** | [AI_CONTEXT_API_STAGE4_REPORT.md](AI_CONTEXT_API_STAGE4_REPORT.md), [STAGE4_AI_CONTEXT_API_SPEC.md](STAGE4_AI_CONTEXT_API_SPEC.md) |
 | MCP Hardening Stage 5 | Operation Plan / commit planner (dry-run, impact/preview, guarded apply) | **Завершён** | [STAGE5_OPERATION_PLAN_REPORT.md](STAGE5_OPERATION_PLAN_REPORT.md), [STAGE5_OPERATION_PLAN_SPEC.md](STAGE5_OPERATION_PLAN_SPEC.md) |
+| MCP Hardening Stage 6 | MCP resources/prompts для AI Context (context resource, query, 8 промптов) | **Завершён** | [STAGE6_MCP_CONTEXT_RESOURCES_REPORT.md](STAGE6_MCP_CONTEXT_RESOURCES_REPORT.md), [STAGE6_MCP_CONTEXT_RESOURCES_SPEC.md](STAGE6_MCP_CONTEXT_RESOURCES_SPEC.md) |
 
 ---
 

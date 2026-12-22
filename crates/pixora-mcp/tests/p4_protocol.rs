@@ -959,7 +959,7 @@ fn legacy_initialize_handshake_and_legacy_shapes_are_supported() {
             .get("prompts")
             .and_then(JsonValue::as_array)
             .map(|items| items.len()),
-        Some(6)
+        Some(8)
     );
 
     // Legacy responses are single-shot: progress notifications are omitted

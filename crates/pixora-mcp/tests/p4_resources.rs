@@ -181,7 +181,7 @@ fn resources_list_templates_and_reads() {
     let png_bytes = base64_decode(&preview_png_b64).expect("preview PNG base64");
     assert_eq!(&png_bytes[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
 
-    // resources/list pagination (page size 3 in this server) covers 15 entries.
+    // resources/list pagination (page size 3 in this server) covers 17 entries.
     let messages = send(
         &mut t.server,
         request(10, "resources/list", JsonValue::empty_object(), caps.clone()),
@@ -200,7 +200,7 @@ fn resources_list_templates_and_reads() {
     assert!(first.get("nextCursor").and_then(JsonValue::as_str).is_some());
 
     let (entries, next_id) = list_all_resources(&mut t.server, 11, &caps);
-    assert_eq!(entries.len(), 15);
+    assert_eq!(entries.len(), 17);
     let by_uri: BTreeMap<String, &JsonValue> = entries
         .iter()
         .map(|entry| (s(entry, "uri").to_string(), entry))
@@ -214,12 +214,14 @@ fn resources_list_templates_and_reads() {
         format!("pixora://documents/{doc}/metadata"),
         format!("pixora://documents/{doc}/preview"),
         format!("pixora://documents/{doc}/history"),
+        format!("pixora://documents/{doc}/context"),
         "pixora://document/current".to_string(),
         "pixora://document/current/layers".to_string(),
         "pixora://document/current/timeline".to_string(),
         "pixora://document/current/palette".to_string(),
         "pixora://document/current/metadata".to_string(),
         "pixora://document/current/preview".to_string(),
+        "pixora://document/current/context".to_string(),
         artifact_uri.clone(),
     ];
     for uri in &expected_uris {
@@ -256,7 +258,7 @@ fn resources_list_templates_and_reads() {
     );
     assert_rpc_error(&find_response(&bad_cursor, next_id), -32602);
 
-    // resources/templates/list exposes 8 URI templates.
+    // resources/templates/list exposes 9 URI templates.
     let templates_messages = send(
         &mut t.server,
         request(
@@ -275,7 +277,7 @@ fn resources_list_templates_and_reads() {
         .get("resourceTemplates")
         .and_then(JsonValue::as_array)
         .expect("resourceTemplates");
-    assert_eq!(template_items.len(), 8);
+    assert_eq!(template_items.len(), 9);
     let template_uris: BTreeSet<String> = template_items
         .iter()
         .map(|item| s(item, "uriTemplate").to_string())
@@ -288,6 +290,7 @@ fn resources_list_templates_and_reads() {
     assert!(template_uris
         .contains("pixora://documents/{document_id}/preview{?frame_index,scale,max_width,max_height}"));
     assert!(template_uris.contains("pixora://documents/{document_id}/history"));
+    assert!(template_uris.contains("pixora://documents/{document_id}/context{?detail,token_budget,sections}"));
     assert!(template_uris.contains("pixora://artifacts/{artifact_id}"));
     for template in template_items {
         assert!(!s(template, "name").is_empty());
@@ -983,7 +986,7 @@ fn prompts_list_and_get_render_templates_and_validate_arguments() {
         .get("prompts")
         .and_then(JsonValue::as_array)
         .expect("prompts array");
-    assert_eq!(prompts.len(), 6);
+    assert_eq!(prompts.len(), 8);
     let names: Vec<&str> = prompts.iter().map(|prompt| s(prompt, "name")).collect();
     assert_eq!(
         names,
@@ -994,6 +997,8 @@ fn prompts_list_and_get_render_templates_and_validate_arguments() {
             "inspect_sprite",
             "optimize_sprite_palette",
             "prepare_game_spritesheet",
+            "plan_and_apply_edit",
+            "review_visual_changes",
         ]
     );
     for prompt in prompts {
