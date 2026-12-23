@@ -560,7 +560,7 @@ fn browser_smoke_e2e_loads_spa_draws_saves_and_exports() {
         r##"(async () => {
             const sleep = ms => new Promise(r => setTimeout(r, ms));
             for (let i = 0; i < 150; i++) {
-                if (document.querySelector('[data-action="dialog-new"]') && typeof S !== "undefined" && typeof api === "function") {
+                if (document.querySelector('[data-action="dialog-new"]') && typeof S !== "undefined" && S.snap && S.snap.settings && typeof api === "function") {
                     return { title: document.title, ready: true };
                 }
                 await sleep(100);
@@ -602,7 +602,16 @@ fn browser_smoke_e2e_loads_spa_draws_saves_and_exports() {
                 }
                 await sleep(100);
             }
-            return 'create-timeout';
+            return {
+                ok: false,
+                reason: 'create-timeout',
+                modal_open: !!document.getElementById('modalForm'),
+                has_document: !!(S.snap && S.snap.document),
+                tabs: document.querySelectorAll('#tabs .tab').length,
+                canvas_width: canvas ? canvas.width : 0,
+                canvas_height: canvas ? canvas.height : 0,
+                toasts: (S.localToasts || []).map(x => x.message)
+            };
         })()"##,
         Duration::from_secs(30),
         "document creation",

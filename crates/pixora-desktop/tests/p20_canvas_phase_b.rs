@@ -198,7 +198,10 @@ fn http_canvas_endpoints_use_phase_b_split_and_match_direct_renders() {
 
     let html = pixora_desktop::web::INDEX_HTML;
     assert!(html.contains("json.data.superseded"));
-    assert!(html.contains("if (!frame || seq !== canvasRequestSeq) return;"));
+    assert!(html.contains("if (seq !== canvasRequestSeq) return;"));
+    assert!(html.contains("if (!frame) {"));
+    assert!(html.contains("return refreshCanvas(attempt + 1);"));
+    assert!(html.contains("scheduleCanvas(10);"));
 }
 
 #[test]

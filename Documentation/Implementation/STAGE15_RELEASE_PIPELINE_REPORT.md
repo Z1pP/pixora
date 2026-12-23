@@ -12,6 +12,7 @@
 - **WebView data directory:** нативное окно использует `wry::WebContext::new(Some(<temp>/pixora-desktop/webview-data))` (override `PIXORA_DESKTOP_WEBVIEW_DATA_DIR`) вместо каталога `<exe>.WebView2` рядом с бинарём — бандл/установочный каталог остаются чистыми, запуск возможен из read-only каталога.
 - **Готовность:** оставшийся GA-блокер — подпись кода и ОС-инсталляторы (внешний пайплайн); native WebView runtime теперь проверяется в CI на трёх ОС (smoke загрузки SPA), интерактивный сценарий — browser smoke E2E.
 - **Стабильность browser smoke E2E:** `p22_browser_smoke.rs` теперь читает `DevToolsActivePort` как альтернативу stderr-строке, повторяет запуск браузера (до 2 попыток с отдельным profile dir), логирует stderr-tail и статус процесса при ошибке, а также передаёт `--password-store=basic`/`--use-mock-keychain`/`--disable-crash-reporter`/`--disable-breakpad`; это устраняет флейк `browser did not report a DevTools endpoint within 30s` в CI.
+- **Гонка latest-wins Canvas View (исправлена в SPA):** если новый клиентский запрос `canvas_raw` приходил в Phase A раньше старого, сервер помечал его `superseded`, а старый успешный ответ отбрасывался проверкой `canvasRequestSeq` — канвас мог остаться пустым до следующего изменения состояния. `refreshCanvas` теперь повторяет запрос при `superseded`, пока он остаётся актуальным (до 4 попыток + отложенный `scheduleCanvas`); browser smoke также ждёт загрузки начального snapshot и сообщает диагностику при таймауте создания документа.
 
 ## 2. Файлы
 
