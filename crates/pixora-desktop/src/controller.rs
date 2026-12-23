@@ -228,6 +228,155 @@ impl PreparedUiPreview {
     }
 }
 
+/// Target wire payload for a Desktop Canvas View render.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CanvasRenderTarget {
+    /// Raw RGBA frame for `canvas_raw` (metadata-prefixed, no PNG encoding).
+    Raw,
+    /// JSON metadata with `frame_png_base64` for `canvas`.
+    Png,
+}
+
+impl CanvasRenderTarget {
+    const fn tag(self) -> u8 {
+        match self {
+            CanvasRenderTarget::Raw => 0,
+            CanvasRenderTarget::Png => 1,
+        }
+    }
+
+    /// Web endpoint name backing this target.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            CanvasRenderTarget::Raw => "canvas_raw",
+            CanvasRenderTarget::Png => "canvas",
+        }
+    }
+}
+
+/// Phase-B result of pure Canvas View composition.
+#[derive(Clone, Debug)]
+pub struct RenderedCanvas {
+    /// Row-major RGBA viewport pixels.
+    pub rgba: Vec<u8>,
+    /// Base64 PNG for `Png` targets (`None` for raw frames).
+    pub frame_png_base64: Option<String>,
+}
+
+/// Phase-C result of a Canvas View render.
+#[derive(Clone, Debug)]
+pub struct FinishedCanvas {
+    /// Response metadata; contains `frame_png_base64` for composed PNG
+    /// renders or `superseded: true` when Phase B was skipped.
+    pub meta: JsonValue,
+    /// Raw RGBA viewport pixels (`None` when superseded).
+    pub rgba: Option<Vec<u8>>,
+}
+
+/// Phase-A capture of a Desktop Canvas View render.
+///
+/// Phase B ([`PreparedCanvasRender::render_if_current`] /
+/// [`PreparedCanvasRender::render`]) composes the viewport (and encodes PNG
+/// for `Png` targets) without touching the controller, so the shared
+/// `Mutex<DesktopApp>` can be released. Finish with
+/// [`DesktopApp::finish_canvas_render`].
+pub struct PreparedCanvasRender {
+    document_id: String,
+    target: CanvasRenderTarget,
+    width: u32,
+    height: u32,
+    canvas_width: u32,
+    canvas_height: u32,
+    zoom: f64,
+    pan_x: f64,
+    pan_y: f64,
+    tiles: Vec<TileData>,
+    overlays: CanvasOverlays,
+    meta: JsonValue,
+    generation: u64,
+    generation_counter: Arc<AtomicU64>,
+}
+
+impl std::fmt::Debug for PreparedCanvasRender {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedCanvasRender")
+            .field("document_id", &self.document_id)
+            .field("target", &self.target)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("current", &self.is_current())
+            .finish()
+    }
+}
+
+impl PreparedCanvasRender {
+    /// Document id captured in Phase A.
+    pub fn document_id(&self) -> &str {
+        &self.document_id
+    }
+
+    /// Wire target captured in Phase A.
+    pub fn target(&self) -> CanvasRenderTarget {
+        self.target
+    }
+
+    /// Viewport width in screen pixels.
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Viewport height in screen pixels.
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Base metadata captured in Phase A (without `frame_png_base64`).
+    pub fn metadata(&self) -> &JsonValue {
+        &self.meta
+    }
+
+    /// Whether no newer Canvas View render of the same target/document has
+    /// been prepared.
+    pub fn is_current(&self) -> bool {
+        self.generation_counter.load(Ordering::SeqCst) == self.generation
+    }
+
+    /// Phase B: pure viewport composition (+ PNG encoding for `Png` targets).
+    /// Performs no controller access and no staleness check.
+    pub fn render(&self) -> RenderedCanvas {
+        let tile_refs: Vec<&TileData> = self.tiles.iter().collect();
+        let rgba = compose_viewport(
+            self.width,
+            self.height,
+            self.canvas_width,
+            self.canvas_height,
+            self.zoom,
+            self.pan_x,
+            self.pan_y,
+            &tile_refs,
+            &self.overlays,
+        );
+        let frame_png_base64 = (self.target == CanvasRenderTarget::Png).then(|| {
+            let png = encode_viewport_png(self.width, self.height, &rgba);
+            pixora_app::base64_encode(&png)
+        });
+        RenderedCanvas {
+            rgba,
+            frame_png_base64,
+        }
+    }
+
+    /// Phase B with stale-request suppression: returns `None` without
+    /// composing when a newer render of the same target/document was prepared.
+    pub fn render_if_current(&self) -> Option<RenderedCanvas> {
+        if self.is_current() {
+            Some(self.render())
+        } else {
+            None
+        }
+    }
+}
+
 /// In-process Desktop UI controller over one `PixoraApp`.
 pub struct DesktopApp {
     app: PixoraApp,
@@ -241,6 +390,7 @@ pub struct DesktopApp {
     mcp_attach: Option<JsonValue>,
     recovery_entries: Vec<JsonValue>,
     preview_generations: BTreeMap<(u8, String), Arc<AtomicU64>>,
+    canvas_generations: BTreeMap<(u8, String), Arc<AtomicU64>>,
 }
 
 impl DesktopApp {
@@ -265,6 +415,7 @@ impl DesktopApp {
             mcp_attach: None,
             recovery_entries: Vec::new(),
             preview_generations: BTreeMap::new(),
+            canvas_generations: BTreeMap::new(),
         };
         desktop.refresh_capabilities();
         desktop.ensure_subscription();
@@ -468,6 +619,20 @@ impl DesktopApp {
         let counter = Arc::clone(
             self.preview_generations
                 .entry((kind.tag(), document_id.to_string()))
+                .or_insert_with(|| Arc::new(AtomicU64::new(0))),
+        );
+        let generation = counter.fetch_add(1, Ordering::SeqCst) + 1;
+        (generation, counter)
+    }
+
+    fn next_canvas_generation(
+        &mut self,
+        target: CanvasRenderTarget,
+        document_id: &str,
+    ) -> (u64, Arc<AtomicU64>) {
+        let counter = Arc::clone(
+            self.canvas_generations
+                .entry((target.tag(), document_id.to_string()))
                 .or_insert_with(|| Arc::new(AtomicU64::new(0))),
         );
         let generation = counter.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1455,6 +1620,7 @@ impl DesktopApp {
                 self.state.remove_tab(doc_id);
                 self.cache.invalidate_document(doc_id);
                 self.preview_generations.retain(|(_, id), _| id != doc_id);
+                self.canvas_generations.retain(|(_, id), _| id != doc_id);
                 let _ = self.poll();
                 Ok(data)
             }
@@ -2873,7 +3039,9 @@ impl DesktopApp {
         Ok((render_token, scene_token, staged, tiles))
     }
 
-    /// Renders the active (or selected) document canvas to RGBA/PNG bytes.
+    /// Phase A for a Desktop Canvas View render: applies the view patch,
+    /// refreshes the client tile cache and captures visible tiles, overlays
+    /// and response metadata under the controller lock.
     ///
     /// Tile acquisition follows the client cache protocol:
     /// * while the cached tile set is valid (`tiles_valid`), panning/zooming
@@ -2881,11 +3049,12 @@ impl DesktopApp {
     /// * newly visible or evicted tiles are fetched incrementally;
     /// * after an event invalidates the cached scene, one tile is probed to
     ///   detect a render-token change and only then is the visible set refetched.
-    fn render_canvas_surface(
+    fn prepare_canvas_render(
         &mut self,
         doc_id: &str,
         params: &JsonValue,
-    ) -> Result<(u32, u32, Vec<u8>, JsonValue), UiError> {
+        target: CanvasRenderTarget,
+    ) -> Result<PreparedCanvasRender, UiError> {
         let Some(tab) = self.state.find_tab(doc_id) else {
             return Err(self.fail(UiError::new("NO_ACTIVE_DOCUMENT", "Document tab not found")));
         };
@@ -3059,7 +3228,6 @@ impl DesktopApp {
                 visible_tiles.push(tile.clone());
             }
         }
-        let tile_refs: Vec<&TileData> = visible_tiles.iter().collect();
         let tab = self.state.find_tab(doc_id).expect("checked above");
         let selection_bounds = if b_at(&tab.selection, "selection.non_empty").unwrap_or(false) {
             at(&tab.selection, "selection.bounds").and_then(CanvasRect::from_json)
@@ -3096,19 +3264,7 @@ impl DesktopApp {
         if !view.grid_visible {
             overlays.grid_spacing = None;
         }
-        let rgba = compose_viewport(
-            view.viewport_width,
-            view.viewport_height,
-            canvas_w,
-            canvas_h,
-            view.zoom,
-            view.pan_x,
-            view.pan_y,
-            &tile_refs,
-            &overlays,
-        );
-        self.state.counters.canvas_renders += 1;
-        let result = json_obj(vec![
+        let meta = json_obj(vec![
             ("document_id", doc_id.to_string().into()),
             (
                 "frame_id",
@@ -3154,7 +3310,94 @@ impl DesktopApp {
             ),
             ("view", view.to_json()),
         ]);
-        Ok((view.viewport_width, view.viewport_height, rgba, result))
+        let (generation, generation_counter) = self.next_canvas_generation(target, doc_id);
+        Ok(PreparedCanvasRender {
+            document_id: doc_id.to_string(),
+            target,
+            width: view.viewport_width,
+            height: view.viewport_height,
+            canvas_width: canvas_w,
+            canvas_height: canvas_h,
+            zoom: view.zoom,
+            pan_x: view.pan_x,
+            pan_y: view.pan_y,
+            tiles: visible_tiles,
+            overlays,
+            meta,
+            generation,
+            generation_counter,
+        })
+    }
+    fn canvas_doc_id(&mut self, params: &JsonValue) -> Result<String, UiError> {
+        let doc_id = param_str(params, "document_id")
+            .map(str::to_string)
+            .or_else(|| self.state.active_document_id.clone());
+        match doc_id {
+            Some(doc_id) => Ok(doc_id),
+            None => Err(self.fail(UiError::new("NO_ACTIVE_DOCUMENT", "No active document"))),
+        }
+    }
+
+    /// Phase A for the raw Canvas View endpoint (`canvas_raw`).
+    pub fn prepare_canvas_raw(&mut self, params: &JsonValue) -> Result<PreparedCanvasRender, UiError> {
+        let doc_id = self.canvas_doc_id(params)?;
+        self.prepare_canvas_render(&doc_id, params, CanvasRenderTarget::Raw)
+    }
+
+    /// Phase A for the PNG Canvas View endpoint (`canvas`).
+    pub fn prepare_canvas(&mut self, params: &JsonValue) -> Result<PreparedCanvasRender, UiError> {
+        let doc_id = self.canvas_doc_id(params)?;
+        self.prepare_canvas_render(&doc_id, params, CanvasRenderTarget::Png)
+    }
+
+    /// Phase C for a Canvas View render: increments the completed-render
+    /// counter, attaches `frame_png_base64` for PNG targets, or marks a
+    /// superseded response (`superseded: true`, no pixels/PNG).
+    pub fn finish_canvas_render(
+        &mut self,
+        pending: PreparedCanvasRender,
+        rendered: Option<RenderedCanvas>,
+    ) -> FinishedCanvas {
+        let PreparedCanvasRender {
+            mut meta,
+            generation,
+            generation_counter,
+            ..
+        } = pending;
+        let current = generation_counter.load(Ordering::SeqCst) == generation;
+        match rendered {
+            Some(rendered) if current => {
+                self.state.counters.canvas_renders += 1;
+                if let Some(png) = rendered.frame_png_base64 {
+                    if let Some(obj) = meta.as_object_mut() {
+                        obj.insert("frame_png_base64".to_string(), JsonValue::String(png));
+                    }
+                }
+                FinishedCanvas {
+                    meta,
+                    rgba: Some(rendered.rgba),
+                }
+            }
+            _ => {
+                if let Some(obj) = meta.as_object_mut() {
+                    obj.insert("superseded".to_string(), JsonValue::from(true));
+                }
+                FinishedCanvas { meta, rgba: None }
+            }
+        }
+    }
+
+    fn finish_sync_canvas(
+        &mut self,
+        pending: PreparedCanvasRender,
+    ) -> Result<(u32, u32, Vec<u8>, JsonValue), UiError> {
+        let (width, height) = (pending.width(), pending.height());
+        let rendered = pending.render();
+        let finished = self.finish_canvas_render(pending, Some(rendered));
+        let Some(rgba) = finished.rgba else {
+            return Err(self.fail(UiError::new("INTERNAL_ERROR", "Canvas render produced no pixels")));
+        };
+        Ok((width, height, rgba, finished.meta))
     }
 
     /// Renders the active (or selected) document canvas to RGBA/PNG bytes.
@@ -3163,21 +3406,16 @@ impl DesktopApp {
         doc_id: &str,
         params: &JsonValue,
     ) -> Result<(u32, u32, Vec<u8>, JsonValue), UiError> {
-        let (width, height, rgba, mut result) = self.render_canvas_surface(doc_id, params)?;
-        let png = encode_viewport_png(width, height, &rgba);
-        result.insert("frame_png_base64", pixora_app::base64_encode(&png));
-        Ok((width, height, rgba, result))
+        let pending = self.prepare_canvas_render(doc_id, params, CanvasRenderTarget::Png)?;
+        self.finish_sync_canvas(pending)
     }
 
     /// Renders the active canvas as a compact metadata-prefixed raw RGBA frame
     /// for the interactive web shell (no PNG/base64 overhead on live previews).
     pub fn render_canvas_raw(&mut self, params: &JsonValue) -> Result<Vec<u8>, UiError> {
-        let doc_id = param_str(params, "document_id")
-            .map(str::to_string)
-            .or_else(|| self.state.active_document_id.clone())
-            .ok_or_else(|| self.fail(UiError::new("NO_ACTIVE_DOCUMENT", "No active document")))?;
-        let (_, _, rgba, result) = self.render_canvas_surface(&doc_id, params)?;
-        let meta = result.to_json_string();
+        let pending = self.prepare_canvas_raw(params)?;
+        let (_, _, rgba, meta) = self.finish_sync_canvas(pending)?;
+        let meta = meta.to_json_string();
         let meta_bytes = meta.as_bytes();
         let Ok(meta_len) = u32::try_from(meta_bytes.len()) else {
             return Err(self.fail(UiError::new(
@@ -3194,12 +3432,9 @@ impl DesktopApp {
 
     /// Renders the active document canvas (web shell endpoint).
     pub fn render_canvas(&mut self, params: &JsonValue) -> Result<JsonValue, UiError> {
-        let doc_id = param_str(params, "document_id")
-            .map(str::to_string)
-            .or_else(|| self.state.active_document_id.clone())
-            .ok_or_else(|| self.fail(UiError::new("NO_ACTIVE_DOCUMENT", "No active document")))?;
-        let (_, _, _, result) = self.render_canvas_frame(&doc_id, params)?;
-        Ok(result)
+        let pending = self.prepare_canvas(params)?;
+        let (_, _, _, meta) = self.finish_sync_canvas(pending)?;
+        Ok(meta)
     }
 
     // ------------------------------------------------------------------

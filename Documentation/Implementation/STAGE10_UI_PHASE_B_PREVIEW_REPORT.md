@@ -1,5 +1,7 @@
 # Stage 10 — Desktop UI preview через two-phase Phase B: отчёт о реализации
 
+> **Обновление Stage 11:** ограничение «`canvas_raw`/`render_canvas` синхронны под `Mutex<DesktopApp>`» закрыто — Canvas View также переведён на two-phase Phase B с latest-wins, см. [`STAGE11_CANVAS_PHASE_B_REPORT.md`](STAGE11_CANVAS_PHASE_B_REPORT.md).
+
 > **Статус:** реализовано, проверено локально; PR `feature/stage10-ui-phase-b-preview`.
 > **Спецификация:** [`STAGE10_UI_PHASE_B_PREVIEW_SPEC.md`](STAGE10_UI_PHASE_B_PREVIEW_SPEC.md).
 

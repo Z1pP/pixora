@@ -654,6 +654,7 @@ async function apiFrame(name, params = {}) {
   if (!res.ok || !contentType.startsWith("application/octet-stream")) {
     let json = null;
     try { json = await res.json(); } catch (_) {}
+    if (json && json.ok === true && json.data && json.data.superseded) return null;
     if (json && json.ok === false && json.error) throw json.error;
     throw { code: "HTTP_" + res.status, message: "Invalid frame response" };
   }
@@ -800,7 +801,7 @@ async function refreshCanvas() {
   if (V.cursor) { params.cursor_x = V.cursor.x; params.cursor_y = V.cursor.y; }
   const seq = ++canvasRequestSeq;
   const frame = await apiFrame("canvas_raw", params);
-  if (seq !== canvasRequestSeq) return;
+  if (!frame || seq !== canvasRequestSeq) return;
   const res = frame.meta;
   lastCanvas = res;
   V.zoom = res.zoom; V.panX = res.pan_x; V.panY = res.pan_y;

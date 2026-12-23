@@ -15,7 +15,9 @@
 //! `document/export_preview` and `ai/staged_preview` use the two-phase
 //! Application API split: the controller lock is released while Phase B
 //! renders/encodes PNG, and a newer preview of the same kind/document
-//! supersedes older requests.
+//! supersedes older requests. `/api/canvas_raw` and `/api/canvas` use the same
+//! split for Canvas View composition/PNG encoding (latest render per
+//! target/document wins).
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -292,6 +294,65 @@ fn handle_preview_request(desktop: &Mutex<DesktopApp>, endpoint: &str, params: &
     preview_api_response(result, &language)
 }
 
+/// Runs `canvas_raw` through the two-phase Canvas View split: Phase A captures
+/// view/tiles under the controller lock, Phase B composes RGBA without the
+/// lock, Phase C finalizes metadata under a short lock.
+fn handle_canvas_raw_request(desktop: &Mutex<DesktopApp>, params: &JsonValue) -> WebResponse {
+    let (prepared, language) = {
+        let mut app = desktop.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let language = app.state().language().to_string();
+        (app.prepare_canvas_raw(params), language)
+    };
+    let pending = match prepared {
+        Ok(pending) => pending,
+        Err(error) => return preview_api_response(Err(error), &language),
+    };
+    let rendered = pending.render_if_current();
+    let (finished, language) = {
+        let mut app = desktop.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let finished = app.finish_canvas_render(pending, rendered);
+        let language = app.state().language().to_string();
+        (finished, language)
+    };
+    let Some(rgba) = finished.rgba else {
+        // Superseded before Phase B: valid JSON envelope ignored by the SPA.
+        return preview_api_response(Ok(finished.meta), &language);
+    };
+    let meta = finished.meta.to_json_string();
+    let meta_bytes = meta.as_bytes();
+    let Ok(meta_len) = u32::try_from(meta_bytes.len()) else {
+        let error = UiError::new("INTERNAL_ERROR", "Canvas metadata exceeds the frame header limit");
+        return preview_api_response(Err(error), &language);
+    };
+    let mut body = Vec::with_capacity(4 + meta_bytes.len() + rgba.len());
+    body.extend_from_slice(&meta_len.to_be_bytes());
+    body.extend_from_slice(meta_bytes);
+    body.extend_from_slice(&rgba);
+    base_response(200, "OK", "application/octet-stream", body, Vec::new())
+}
+
+/// Runs the PNG Canvas View endpoint (`canvas`) through the same two-phase
+/// split as `canvas_raw` (Phase B additionally encodes PNG).
+fn handle_canvas_json_request(desktop: &Mutex<DesktopApp>, params: &JsonValue) -> WebResponse {
+    let (prepared, language) = {
+        let mut app = desktop.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let language = app.state().language().to_string();
+        (app.prepare_canvas(params), language)
+    };
+    let pending = match prepared {
+        Ok(pending) => pending,
+        Err(error) => return preview_api_response(Err(error), &language),
+    };
+    let rendered = pending.render_if_current();
+    let (finished, language) = {
+        let mut app = desktop.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let finished = app.finish_canvas_render(pending, rendered);
+        let language = app.state().language().to_string();
+        (finished, language)
+    };
+    preview_api_response(Ok(finished.meta), &language)
+}
+
 /// Handles one web-shell request against the shared controller.
 pub fn handle_web_request(
     desktop: &Mutex<DesktopApp>,
@@ -409,21 +470,17 @@ pub fn handle_web_request(
     if endpoint == "document/export_preview" || endpoint == "ai/staged_preview" {
         return handle_preview_request(desktop, endpoint, &params);
     }
+    if endpoint == "canvas_raw" {
+        return handle_canvas_raw_request(desktop, &params);
+    }
+    if endpoint == "canvas" {
+        return handle_canvas_json_request(desktop, &params);
+    }
     let mut app = match desktop.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     };
     let language = app.state().language().to_string();
-    if endpoint == "canvas_raw" {
-        return match app.render_canvas_raw(&params) {
-            Ok(body) => base_response(200, "OK", "application/octet-stream", body, Vec::new()),
-            Err(error) => json_status(
-                200,
-                "OK",
-                JsonValue::object([("ok", false.into()), ("error", error.to_json(&language))]),
-            ),
-        };
-    }
     match app.web_command(endpoint, &params) {
         Ok(data) => json_status(
             200,
