@@ -10,8 +10,14 @@ Push-Location $root
 try {
     if (-not $SkipBuild) {
         Write-Host "==> cargo build --release --locked -p pixora-desktop -p pixora-adapter-native -p pixora-mcp"
+        # Windows PowerShell 5 turns cargo's native stderr progress into a
+        # terminating error under ErrorActionPreference=Stop; judge by exit code.
+        $previousEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
         cargo build --release --locked -p pixora-desktop -p pixora-adapter-native -p pixora-mcp
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $buildCode = $LASTEXITCODE
+        $ErrorActionPreference = $previousEap
+        if ($buildCode -ne 0) { exit $buildCode }
     }
     $ext = if ($env:OS -eq "Windows_NT") { ".exe" } else { "" }
     $desktop = Join-Path $root "target\release\pixora-desktop$ext"
@@ -60,6 +66,16 @@ try {
     Copy-Item (Join-Path $root "Documentation\Implementation\STAGE14_RELEASE_E2E_SPEC.md") $bundle
     Copy-Item (Join-Path $root "Documentation\Implementation\STAGE15_RELEASE_PIPELINE_REPORT.md") $bundle
     Copy-Item (Join-Path $root "Documentation\Implementation\STAGE15_RELEASE_PIPELINE_SPEC.md") $bundle
+    Copy-Item (Join-Path $root "Documentation\Implementation\UI_REDESIGN_REPORT.md") $bundle
+    Copy-Item (Join-Path $root "Documentation\Implementation\UX_POLISH_VALIDATION_REPORT.md") $bundle
+    Copy-Item (Join-Path $root "Documentation\Implementation\RELEASE_NOTES_v1.1.0.md") $bundle
+    # Keep screenshots at the README-relative path so images resolve inside the bundle too.
+    $shotsSource = Join-Path $root "Documentation\Implementation\screenshots"
+    if (Test-Path $shotsSource) {
+        $shotsTarget = Join-Path $bundle "Documentation\Implementation\screenshots"
+        New-Item -ItemType Directory -Force -Path $shotsTarget | Out-Null
+        Copy-Item (Join-Path $shotsSource "*") $shotsTarget
+    }
 
     # Smoke-check the packaged binaries.
     $dv = (& (Join-Path $bundle "pixora-desktop$ext") --version)
@@ -74,9 +90,11 @@ try {
     Write-Host "Packaged native:  $nv"
     Write-Host "Packaged mcp:     $mv"
 
-    $lines = Get-ChildItem -File $bundle | Sort-Object Name | ForEach-Object {
+    $bundleFull = (Resolve-Path $bundle).Path
+    $lines = Get-ChildItem -File -Recurse $bundle | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object FullName | ForEach-Object {
         $hash = (Get-FileHash -Algorithm SHA256 -Path $_.FullName).Hash.ToLower()
-        "$hash  $($_.Name)"
+        $relative = $_.FullName.Substring($bundleFull.Length + 1).Replace("\", "/")
+        "$hash  $relative"
     }
     Set-Content -Path (Join-Path $bundle "SHA256SUMS.txt") -Value $lines -Encoding ASCII
     $archive = Join-Path (Join-Path $root $OutputDir) "$bundleName.zip"

@@ -36,16 +36,24 @@ cp Documentation/Implementation/STAGE14_RELEASE_E2E_REPORT.md "$BUNDLE/"
 cp Documentation/Implementation/STAGE14_RELEASE_E2E_SPEC.md "$BUNDLE/"
 cp Documentation/Implementation/STAGE15_RELEASE_PIPELINE_REPORT.md "$BUNDLE/"
 cp Documentation/Implementation/STAGE15_RELEASE_PIPELINE_SPEC.md "$BUNDLE/"
+cp Documentation/Implementation/UI_REDESIGN_REPORT.md "$BUNDLE/"
+cp Documentation/Implementation/UX_POLISH_VALIDATION_REPORT.md "$BUNDLE/"
+cp Documentation/Implementation/RELEASE_NOTES_v1.1.0.md "$BUNDLE/"
+# Keep screenshots at the README-relative path so images resolve inside the bundle too.
+if [ -d Documentation/Implementation/screenshots ]; then
+  mkdir -p "$BUNDLE/Documentation/Implementation/screenshots"
+  cp Documentation/Implementation/screenshots/* "$BUNDLE/Documentation/Implementation/screenshots/"
+fi
 "$BUNDLE/pixora-desktop" --version
 "$BUNDLE/pixora-desktop-native" --version
 "$BUNDLE/pixora-mcp" --version
 (
   cd "$BUNDLE"
-  # Hash every bundled file (never SHA256SUMS.txt itself).
+  # Hash every bundled file recursively (never SHA256SUMS.txt itself).
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum ./* > ../.pixora-sha256.tmp
+    find . -type f ! -name SHA256SUMS.txt | LC_ALL=C sort | while IFS= read -r file; do sha256sum "$file"; done > ../.pixora-sha256.tmp
   else
-    shasum -a 256 ./* > ../.pixora-sha256.tmp
+    find . -type f ! -name SHA256SUMS.txt | LC_ALL=C sort | while IFS= read -r file; do shasum -a 256 "$file"; done > ../.pixora-sha256.tmp
   fi
   mv ../.pixora-sha256.tmp SHA256SUMS.txt
 )

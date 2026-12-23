@@ -36,6 +36,9 @@
 | Stage 13 | Форматы: PNG 16-bit/Adam7 reader, GIF dither (`floyd_steinberg`/`bayer`) и diff-кадры (`optimize_frames`) | **Завершён** | [STAGE13_FORMATS_REPORT.md](STAGE13_FORMATS_REPORT.md), [STAGE13_FORMATS_SPEC.md](STAGE13_FORMATS_SPEC.md) |
 | Stage 14 | Release readiness: версия 1.0.0, автоматизированный browser smoke E2E (CDP), пересборка и верификация бандла | **Завершён** | [STAGE14_RELEASE_E2E_REPORT.md](STAGE14_RELEASE_E2E_REPORT.md), [STAGE14_RELEASE_E2E_SPEC.md](STAGE14_RELEASE_E2E_SPEC.md) |
 | Stage 15 | Release pipeline: CI-упаковка (release workflow), архивы zip/tar.gz, native window `--smoke` в CI (Windows/Linux/macOS) | **Завершён** | [STAGE15_RELEASE_PIPELINE_REPORT.md](STAGE15_RELEASE_PIPELINE_REPORT.md), [STAGE15_RELEASE_PIPELINE_SPEC.md](STAGE15_RELEASE_PIPELINE_SPEC.md) |
+| UI Redesign | Pixora Creative Studio: дизайн-система, Application Shell, Tools/Layers/Palette, Canvas & Inspector, Timeline, AI Activity, Command Palette, Welcome Screen, Workspace Presets, визуальная приёмка | **Завершён** | [UI_REDESIGN_AUDIT.md](UI_REDESIGN_AUDIT.md), [UI_REDESIGN_REPORT.md](UI_REDESIGN_REPORT.md), [ui-redesign/](ui-redesign/) |
+| UX Polish & Product Validation | Повторная визуальная приёмка, сценарий create→draw→layers→animation→export, эргономика, сложные состояния (31 слой / 24 кадра / 13 вкладок / 1024×720), финальная UX-полировка | **Завершён** | [UX_POLISH_VALIDATION_REPORT.md](UX_POLISH_VALIDATION_REPORT.md), [ux-validation/](ux-validation/) |
+| Release 1.1.0 | Creative Studio UI, UX Polish, версия 1.1.0, README с реальными скриншотами, обновлённая упаковка бандла | **Подготовлен** | [RELEASE_NOTES_v1.1.0.md](RELEASE_NOTES_v1.1.0.md), [screenshots/](screenshots/) |
 
 ---
 

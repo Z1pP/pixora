@@ -2,7 +2,27 @@
 
 **Pixora — Pixel Art & Animation Studio** с изолированным headless-ядром, единым Application API и MCP-адаптером для AI-агентов.
 
-> Текущий статус: завершены все этапы дорожной карты — **P0 — Project Foundation**, **P1 — Core Data Model · Pixel Engine · Color**, **P2 — History/Transactions · Rendering core**, **P3 — Application API · headless tools**, **P4 — MCP Vertical Slice 0**, **P5 — Full Tool Engine · Animation · Rendering cache**, **P6 — File Format Engine**, **P7 — Full MCP**, **P8 — Desktop UI** и **P9 — Integration · Hardening · Release**. **Pixora 1.0** готова: ядро, Application API, все 12 интерактивных инструментов, анимация/playback с onion skin, кэш рендера/`get_render_tiles`, файловый слой (`.pixora` с CRC32C/zlib/recovery/миграциями, PNG reader/writer, Sprite Sheet+JSON, JSON metadata, GIF export, ASE import/export, палитровые кодеки), workspace roots/атомарная запись, `open/save/export/import_palette/export_palette`, preview-PNG, транзакции, полный MCP-адаптер `pixora-mcp` (протокол `2026-07-28`, 63 инструмента, stdio + loopback Streamable HTTP/SSE, bearer/Origin/Host, MRTR/подтверждения, rate limit/квоты, resources/templates/prompts/подписки, Tasks extension для `apply_operations`), Desktop UI `pixora-desktop` (in-process контроллер поверх `PixoraApp` + loopback web-shell: Canvas View на `get_render_tiles` с клиентским LRU/оверлеями, инструменты, панели, таймлайн/playback/onion, палитра, AI Activity/lease/takeover/staged preview/Undo AI, диалоги/настройки, ru/en, темы, golden Canvas), **attached-режим MCP ↔ Desktop** (общий живой AppHost: `pixora-mcp --attach <instance-id|auto|discovery.json>`, discovery-файл с per-run токеном, loopback JSON-lines RPC), **crash-recovery journal** (снимки на commit/undo/redo, восстановление в unsaved-вкладку, диалог Recovery, CLI `--recovery-dir`), приёмка S01–S28, soak/hardening, оптимизации B10/B16 и переносимый релизный бандл (`scripts/package.ps1` / `package.sh`, `SHA256SUMS.txt`). Остаточные ограничения 1.0 (браузерный E2E, unsigned-бандл без ОС-инсталлятора, один снимок recovery-журнала, ограничения P6/P7; stored DEFLATE закрыт в Stage 9) зафиксированы в [`P9_CORE_REPORT.md`](Documentation/Implementation/P9_CORE_REPORT.md) §5 и [`IADR-0010`](Documentation/Implementation/adr/IADR-0010-p9-integration-hardening-release.md). Post-1.0 (этап **P10**, [`P10_PLAN.md`](Documentation/Implementation/P10_PLAN.md)): добавлен флаг `pixora-desktop --app-window` (отдельное окно установленного Chromium через `--app` + выделенный профиль) и **нативное окно ОС** `pixora-desktop-native` — отдельный адаптерный крейт `pixora-adapter-native` на `wry` + `tao` (WebView2 на Windows, WKWebView на macOS, WebKitGTK на Linux), хостящий ту же SPA/loopback-сервер/attached RPC/recovery; внешние зависимости изолированы в этом крейте, остальные крейты остаются без внешних зависимостей и с `#![forbid(unsafe_code)]` ([`IADR-0011`](Documentation/Implementation/adr/IADR-0011-p10-desktop-app-window.md), [`IADR-0012`](Documentation/Implementation/adr/IADR-0012-p10-native-window-adapter.md)).
+> Текущий статус: **Pixora 1.1.0 — Creative Studio** (24.12.2026). Завершены этапы P0–P10, Stage 1–15, редизайн Desktop UI в концепции Creative Studio и этап UX Polish & Product Validation. Ядро, Application API, MCP-адаптер, форматы, attached RPC и recovery journal функционально стабильны и не менялись в 1.1.0; Desktop UI переработан в единую тёмную творческую среду: Application Bar с меню, вкладки документов, Tools / Properties / Layers / Palette, Canvas Workspace, Inspector, отдельная AI Activity, Timeline с миниатюрами, Workspace Presets (Drawing / Animation / AI Studio), Command Palette (`Ctrl+K`), Welcome Screen и обновлённые диалоги. Подробности — в [release notes v1.1.0](Documentation/Implementation/RELEASE_NOTES_v1.1.0.md), [UI_REDESIGN_REPORT.md](Documentation/Implementation/UI_REDESIGN_REPORT.md) и [UX_POLISH_VALIDATION_REPORT.md](Documentation/Implementation/UX_POLISH_VALIDATION_REPORT.md).
+
+---
+
+## Интерфейс
+
+Реальные скриншоты Pixora 1.1.0 (Windows, Chromium/WebView, 1600×900; сложные состояния — 1600×900 и 1024×720). Все изображения получены из работающего приложения через loopback web-shell и DesktopApp, без макетов и фиктивных данных.
+
+| Drawing Workspace | Animation Workspace |
+|---|---|
+| ![Drawing Workspace](Documentation/Implementation/screenshots/drawing-workspace.png) | ![Animation Workspace](Documentation/Implementation/screenshots/animation-workspace.png) |
+
+| Command Palette (Ctrl+K) | Сложное состояние: 31 слой, 24 кадра, длинные имена |
+|---|---|
+| ![Command Palette](Documentation/Implementation/screenshots/command-palette.png) | ![Complex state](Documentation/Implementation/screenshots/complex-state-1600x900.png) |
+
+| Welcome Screen | 1024×720, English UI, сложный документ |
+|---|---|
+| ![Welcome Screen](Documentation/Implementation/screenshots/welcome.png) | ![Responsive 1024x720](Documentation/Implementation/screenshots/responsive-1024x720.png) |
+
+Полный сценарий «создание → рисование → слои → анимация → сохранение → экспорт» — [`user-flow.png`](Documentation/Implementation/screenshots/user-flow.png), остальные материалы приёмки — в [`Documentation/Implementation/ui-redesign/`](Documentation/Implementation/ui-redesign/) и [`Documentation/Implementation/ux-validation/`](Documentation/Implementation/ux-validation/).
 
 ---
 
@@ -38,6 +58,9 @@
 | Отчёт Stage 13 Форматы: PNG 16-bit/Adam7 reader и GIF dither/diff-кадры | [`STAGE13_FORMATS_REPORT.md`](Documentation/Implementation/STAGE13_FORMATS_REPORT.md) |
 | Отчёт Stage 14 Release readiness: версия 1.0.0, browser smoke E2E, верификация бандла | [`STAGE14_RELEASE_E2E_REPORT.md`](Documentation/Implementation/STAGE14_RELEASE_E2E_REPORT.md) |
 | Отчёт Stage 15 Release pipeline: CI-упаковка, архивы бандла, native window smoke | [`STAGE15_RELEASE_PIPELINE_REPORT.md`](Documentation/Implementation/STAGE15_RELEASE_PIPELINE_REPORT.md) |
+| UI/UX Redesign Creative Studio: аудит, дизайн-система, отчёт и скриншоты | [`UI_REDESIGN_AUDIT.md`](Documentation/Implementation/UI_REDESIGN_AUDIT.md), [`UI_REDESIGN_REPORT.md`](Documentation/Implementation/UI_REDESIGN_REPORT.md), [`ui-redesign/`](Documentation/Implementation/ui-redesign/) |
+| UX Polish & Product Validation: визуальная приёмка, пользовательский сценарий, эргономика, сложные состояния | [`UX_POLISH_VALIDATION_REPORT.md`](Documentation/Implementation/UX_POLISH_VALIDATION_REPORT.md), [`ux-validation/`](Documentation/Implementation/ux-validation/) |
+| Release notes Pixora 1.1.0 | [`RELEASE_NOTES_v1.1.0.md`](Documentation/Implementation/RELEASE_NOTES_v1.1.0.md) |
 | ADR выбора стека | [`IADR-0001`](Documentation/Implementation/adr/IADR-0001-rust-workspace-and-toolchain.md) |
 | Решения P1 (модель, Pixel Engine, цвет, `ModelIr`) | [`IADR-0002`](Documentation/Implementation/adr/IADR-0002-p1-core-model-decisions.md) |
 | Решения P2 (история/транзакции, рендер, onion, кэш) | [`IADR-0003`](Documentation/Implementation/adr/IADR-0003-p2-history-and-render-decisions.md) |
@@ -125,13 +148,14 @@ crates/
     src/app_window.rs          # P10: app-mode окно через установленный Chromium (Edge/Chrome `--app`, выделенный профиль, override env)
     src/single_instance.rs     # Stage 12: per-user OS advisory lock (File::try_lock) для single-instance native окна; unit 2
     src/web.rs                 # loopback HTTP handler/TCP-сервер (Host/Origin/token/лимиты), встроенная SPA, attached host
-    src/app.html               # SPA: canvas, панели, диалоги (в т.ч. Recovery), темы, i18n, DPI, доступность, Attached AppHost в Settings
+    src/app.html               # SPA Pixora Creative Studio 1.1: токены, Application Shell, Tools/Layers/Palette, Canvas, Inspector, AI Activity, Timeline, Command Palette, Welcome, диалоги, ru/en, reduce-motion
     src/main.rs                # CLI: --workspace/--bind/--port/--token/--log-level/--no-mcp-attach/--recovery-dir/--app-window/--version/--help
     tests/p8_*.rs              # shell, canvas, tools parity, AI Activity, dialogs/web/CLI, golden, benchmarks B10/B12
     tests/p9_attached_rpc.rs   # P9: приватный discovery/токены/principal/shared state/cleanup + capability-профили без эскалации scopes + audit action/запрет чтения аудита (3)
     tests/p9_recovery_ui.rs    # P9: Desktop recovery UI restore/discard/render (1)
     tests/p10_app_window.rs    # P10: CLI --app-window — help/валидация, fallback без браузера, запуск с явным браузером (3)
     tests/p22_browser_smoke.rs # Stage 14: dependency-free CDP/WebSocket browser smoke E2E (SPA, рисование, save, export PNG)
+    tests/p23_ui_redesign.rs   # UI 1.1: layer/duplicate и recent/list (recent-документы, exports/ игнорируется)
     tests/p13_rpc_reliability.rs # Stage 3: pipelining/параллельные запросы, лимиты соединений и in-flight, queue deadline, idle/slow/malformed/oversized, stress/fault injection, graceful shutdown (6)
     tests/goldens/             # p8_canvas_scene.png, p8_canvas_overlays.png, p8_canvas_ai_staged.png
   pixora-adapter-native/       # P10: нативное окно ОС (bin `pixora-desktop-native`): wry + tao поверх pixora-desktop, #![forbid(unsafe_code)]
@@ -150,6 +174,9 @@ crates/
 Documentation/
   Architecture/                # архитектурная документация (этап Architecture Design)
   Implementation/              # отчёты этапов, инженерные ADR (IADR-0001…0012), планы (включая P10), руководство P8, матрица приёмки и release guide P9
+    screenshots/               # реальные скриншоты UI 1.1.0 для README и релиза (7 PNG)
+    ui-redesign/               # скриншоты визуальной приёмки Creative Studio
+    ux-validation/             # скриншоты UX Polish & Product Validation
 scripts/
   check.ps1 / check.sh         # локальный эквивалент CI (fmt, clippy, tests, docs)
   package.ps1 / package.sh     # release-сборка (pixora-desktop, pixora-adapter-native, pixora-mcp) и бандл dist/pixora-<version>-<os>-<arch>/ с SHA256SUMS.txt
@@ -199,7 +226,7 @@ HTTP-клиент должен отправлять `Host`/`Origin` loopback, `C
 ```powershell
 cargo run -p pixora-adapter-native -- --workspace .\workspace --port 0
 # или готовый бинарь из бандла:
-.\dist\pixora-1.0.0-windows-amd64\pixora-desktop-native.exe --workspace .\workspace --port 0
+.\dist\pixora-1.1.0-windows-amd64\pixora-desktop-native.exe --workspace .\workspace --port 0
 ```
 
 Окно открывает ту же встроенную SPA; в фоновом потоке работает loopback-сервер (`127.0.0.1`/`[::1]`), attached AppHost RPC и crash-recovery journal; в stdout печатаются URL с `#token=...`, строка `Pixora Desktop MCP attach: pixora-mcp --attach <instance_id>` и `Pixora Desktop native window: Pixora Desktop`. Закрытие окна останавливает сервер и удаляет discovery-файл attached RPC; если есть несохранённые документы, перед закрытием показывается подтверждение со списком таких вкладок («Отмена» / «Закрыть без сохранения»). Release-бинарь на Windows собран как GUI-subsystem (без консольного окна). Флаги: `--workspace <dir>`, `--bind`, `--port`, `--token`, `--no-mcp-attach`, `--recovery-dir <dir>`; см. [`IADR-0012`](Documentation/Implementation/adr/IADR-0012-p10-native-window-adapter.md).
@@ -408,7 +435,16 @@ cargo test -p pixora-desktop --all-targets --locked
 - **App-mode окно (`pixora-desktop --app-window`):** `crates/pixora-desktop/src/app_window.rs` — поиск Chromium (Edge → Chrome → Chromium; `PIXORA_DESKTOP_BROWSER`, `PIXORA_DESKTOP_APP_PROFILE_DIR`) и запуск `--app=<loopback-url>` с выделенным профилем; fallback с предупреждением, если браузер не найден; без флага поведение 1.0 не меняется. Archtest разрешает `process::Command` только в `app_window.rs`; тесты `p10_app_window.rs` (3) + unit (3).
 - **Проверки и поставка:** `scripts/check.ps1` — **All checks passed**; `cargo test --workspace --all-targets --locked` — **442 passed, 0 failed, 9 ignored** (63 сьюта); archtests **12/12**; `cargo doc` без ошибок; CI дополнен установкой Linux WebKitGTK/GTK-пакетов; `scripts/package.ps1`/`package.sh` собирают `pixora-desktop`, `pixora-desktop-native`, `pixora-mcp`, кладут в бандл три бинаря + `P10_PLAN.md`/`IADR-0011`/`IADR-0012` и проверяют `--version` всех трёх; `SHA256SUMS.txt` сверен.
 
-### Обновление интерфейса (post-1.0 UX refresh)
+### Pixora 1.1.0 — Creative Studio UI Redesign и UX Polish
+
+- **Creative Studio UI:** тёмная графитовая палитра (`#111318 / #171A22 / #1C202A / #242936`) с фиолетовым акцентом `#9875F5`, семантика success/warning/error, токены геометрии/отступов, единый SVG-набор иконок и анимации 120–180 мс (с `reduce_motion`). Application Bar с меню File / Edit / View / Image / Layer / Animation / Help, статусом документа, Undo/Redo, Command Palette, AI Assistant и настройками; вкладки документов с контекстным меню и прокруткой; левая панель на всю высоту (12 инструментов + динамические Tool Properties, Layers, Palette); Canvas Workspace с плавающим toolbar, zoom-меню и контекстным меню; Inspector с вкладками Документ / Слой / Кадр / Выделение / Инструмент; отдельная панель AI Activity (lease, задачи, прогресс, история, Review changes / Take over / Undo); Timeline с реальными миниатюрами кадров, тегами, cel-сеткой и режимами Compact / Expanded / Collapsed.
+- **Workspace Presets и UX-компоненты:** Drawing / Animation / AI Studio (сохраняются в `localStorage`), Command Palette (`Ctrl+K`: команды, инструменты, workspace, панели, настройки; категории, горячие клавиши, disabled-причины), Welcome Screen с реальными недавними документами и миниатюрами, обновлённые диалоги New / Open / Save As / Export / Settings / Recovery / Shortcuts / About, контекстные меню и уведомления, адаптивность до 1024×720 (ru/en).
+- **UX-полировка (18 исправлений):** debounce и коалесценция preview-миниатюр (10 быстрых правок в документе с 24 кадрами → 25 preview-запросов вместо 250+); авто-прокрутка Timeline к активному кадру/слою и сохранение скролла Layers/Palette; авто-Fit при первой активации документа; выбор нового кадра при New Frame / Duplicate Frame; 1-based диапазоны тегов; закреплённая кнопка `+` и авто-показ активной вкладки при 13 документах; контекстное меню неактивной вкладки; защита от переполнения длинных имён; отсутствие ложного error-toast при `Ctrl+S` без пути; `exports/` не засоряет Recent; перенос toolbar Timeline на 1024 px.
+- **Архитектура:** `pixora-core` и `pixora-app` не изменялись; добавлены только тонкие web-endpoints `layer/duplicate` (обёртка над `duplicate_layer`) и `recent/list` (read-only листинг workspace), а также `modified_ms` в `roots/files`. `scripts/check.ps1` исправлен для Windows PowerShell 5 (native stderr `cargo`/`clippy`).
+- **Проверки 1.1.0:** `scripts/check.ps1` — **All checks passed**; `cargo test --workspace --all-targets --offline --locked` — **552 passed, 0 failed, 10 ignored**; `p22_browser_smoke` и `p23_ui_redesign` (2) проходят; CDP-валидация: 27/27 проверок пользовательского сценария за 21 клик, сложные состояния 31 слой / 24 кадра / 13 вкладок / 1024×720. Отчёты: [`UI_REDESIGN_AUDIT.md`](Documentation/Implementation/UI_REDESIGN_AUDIT.md), [`UI_REDESIGN_REPORT.md`](Documentation/Implementation/UI_REDESIGN_REPORT.md), [`UX_POLISH_VALIDATION_REPORT.md`](Documentation/Implementation/UX_POLISH_VALIDATION_REPORT.md).
+- **Релиз 1.1.0:** `[workspace.package] version = "1.1.0"`, `Cargo.lock` синхронизирован; переносимый бандл `dist/pixora-1.1.0-windows-amd64/` + zip, `SHA256SUMS.txt` (включая `Documentation/Implementation/screenshots/`), release notes — [`RELEASE_NOTES_v1.1.0.md`](Documentation/Implementation/RELEASE_NOTES_v1.1.0.md).
+
+### Раннее обновление интерфейса (post-1.0 UX refresh, до 1.1.0)
 
 - **Оригинальный дизайн без внешних ассетов:** обновлены тёмная и светлая темы, типографика, панели и модальные окна; все иконки — собственные встроенные SVG-символы, без CDN/шрифтов/картинок извне. Добавлена иконка приложения Pixora: окно и панель задач нативного окна, `/favicon.svg` для вкладки браузера и встроенный Windows-ресурс exe (`assets/icon.ico` → `assets/pixora.res`).
 - **Удобная работа с холстом:** панель инструментов с иконками, подсказками и бейджами горячих клавиш; плавающая панель масштаба (`−`, `%`, `+`, «Вписать», `100%`, переключатели сетки и onion skin); локальные `Ctrl + / − / 0`, `?` — окно со всеми горячими клавишами; живой предпросмотр рисования без задержки и без оранжевой рамки.
@@ -533,7 +569,9 @@ cargo test -p pixora-desktop --all-targets --locked
 - **Тесты:** `pixora-core/tests/stage13_formats.rs` (4), `pixora-app/tests/p21_formats.rs` (2); обновлены `p6_formats`/`p6_export`; `p7_catalog` docs-as-code зелёный.
 - **Проверки:** `scripts/check.ps1` — **All checks passed**; `cargo test --workspace --all-targets --locked` — **548 passed, 0 failed, 10 ignored** (88 сьютов); archtests **12/12**; отчёт — [`STAGE13_FORMATS_REPORT.md`](Documentation/Implementation/STAGE13_FORMATS_REPORT.md).
 
-## Остаточные ограничения (Pixora 1.0 + P10)
+## Остаточные ограничения (Pixora 1.1.0 + P10)
+
+- **UI 1.1.0 (Creative Studio):** AI Approve/Reject и drag-and-drop вкладок/слоёв не реализованы из-за отсутствия публичных операций API (используются Review changes / Take over / Undo AI и перемещение слоёв через контекстное меню/Inspector); миниатюры недавних документов для никогда не открывавшихся файлов показывают иконку типа; `--text-muted` (3.32:1) и белый текст на `--accent` (3.39:1) ниже WCAG AA — значения сохранены как утверждённые токены концепта; компактные icon-button 23–26 px рассчитаны на desktop-плотность; `app.html` остаётся единым встроенным SPA без сборщика и внешних ассетов; миниатюры/раскладка хранятся локально в браузере (`localStorage`).
 
 - **P10:** нативное окно использует системный WebView (WebView2 Runtime на Windows — входит в Windows 10/11 с Edge; WKWebView на macOS; WebKitGTK на Linux), а не собственный GPU-UI (вариант C `IADR-0011` не реализовывался); Linux/macOS-рантайм нативного окна локально не проверялся (Windows-прогон + CI-сборка); release-бинарь `pixora-desktop-native.exe` на Windows собран как GUI-subsystem (без консольного окна при запуске из Проводника), с иконкой приложения, favicon и Save As с выбором пути; единый экземпляр — реализован в Stage 12 (`SingleInstanceLock`, `--allow-multiple`, `PIXORA_DESKTOP_SINGLE_INSTANCE_DIR`); сборка `pixora-adapter-native` требует crates.io (или кэша/вендоринга) и GTK/WebKitGTK-пакетов на Linux; `--app-window` требует установленный Chromium. См. [`IADR-0012`](Documentation/Implementation/adr/IADR-0012-p10-native-window-adapter.md) §3.
 - **AI Context hardening (Stage 7):** ручные бенчмарки измеряются в debug-профиле без CI-порогов; автоматизированный GUI E2E Desktop+браузер отсутствует (покрыты MCP stdio-бинарь, HTTP handler, attached RPC host и app two-phase, GUI-сценарий остаётся ручным из P9); live-уведомления `context_seq` без commit, фоновый UI-preview (Stage 4 §10.3) и post-1.0 кодеки остаются будущими направлениями.
