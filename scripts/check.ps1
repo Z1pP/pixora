@@ -4,10 +4,17 @@ $ErrorActionPreference = "Stop"
 function Invoke-Step {
     param([string]$Name, [scriptblock]$Command)
     Write-Host "==> $Name"
+    # Windows PowerShell 5 turns native stderr progress output (cargo/clippy)
+    # into terminating errors under ErrorActionPreference=Stop; rely on the
+    # native exit code instead and restore the preference afterwards.
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     & $Command
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "FAILED: $Name (exit $LASTEXITCODE)"
-        exit $LASTEXITCODE
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $previous
+    if ($code -ne 0) {
+        Write-Host "FAILED: $Name (exit $code)"
+        exit $code
     }
 }
 
