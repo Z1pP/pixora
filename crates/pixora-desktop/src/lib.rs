@@ -27,6 +27,7 @@ pub mod attached_rpc;
 pub mod canvas;
 pub mod controller;
 pub mod i18n;
+pub mod single_instance;
 pub mod state;
 pub mod web;
 
@@ -34,5 +35,6 @@ pub use controller::{
     CanvasRenderTarget, DesktopApp, FinishedCanvas, PreparedCanvasRender, PreparedUiPreview, RenderedCanvas,
     UiPreviewKind,
 };
+pub use single_instance::SingleInstanceLock;
 pub use state::{UiError, UiSettings, UiState};
 pub use web::{handle_web_request, WebConfig, WebRequest, WebResponse, WebServer};

@@ -52,6 +52,7 @@ try {
     Copy-Item (Join-Path $root "Documentation\Implementation\P10_PLAN.md") $bundle
     Copy-Item (Join-Path $root "Documentation\Implementation\adr\IADR-0011-p10-desktop-app-window.md") $bundle
     Copy-Item (Join-Path $root "Documentation\Implementation\adr\IADR-0012-p10-native-window-adapter.md") $bundle
+    Copy-Item (Join-Path $root "Documentation\Implementation\PRODUCT_READINESS_ASSESSMENT.md") $bundle
 
     # Smoke-check the packaged binaries.
     $dv = (& (Join-Path $bundle "pixora-desktop$ext") --version)

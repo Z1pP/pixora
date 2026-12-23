@@ -35,7 +35,7 @@ use std::sync::Arc;
 use std::thread;
 
 use pixora_app::Policy;
-use pixora_desktop::{DesktopApp, WebServer};
+use pixora_desktop::{DesktopApp, SingleInstanceLock, WebServer};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder};
@@ -88,6 +88,7 @@ pixora-desktop-native - Pixora Desktop in a native OS window (WebView2 / WKWebVi
 USAGE:
     pixora-desktop-native [--workspace <dir>] [--bind <127.0.0.1|[::1]>] [--port <0..65535>]
                           [--token <token>] [--no-mcp-attach] [--recovery-dir <dir>]
+                          [--allow-multiple]
 
 OPTIONS:
     --workspace <dir>    Writable workspace root to register at startup (default: current directory).
@@ -98,6 +99,8 @@ OPTIONS:
                          `pixora-mcp --attach <instance>` (enabled by default).
     --recovery-dir <dir> Crash-recovery journal directory (default: PIXORA_RECOVERY_DIR
                          or <temp>/pixora-desktop/recovery).
+    --allow-multiple     Allow multiple native Desktop instances (disables the
+                         default single-instance lock).
     --version            Print version.
     --help               Print this help.
 
@@ -105,6 +108,11 @@ The window hosts the same embedded UI SPA as `pixora-desktop`; the loopback
 server stays bound to 127.0.0.1/[::1] and the token is carried in the URL
 fragment. The printed URL and `pixora-mcp --attach <instance>` line can still
 be used from other tools (for example a separate browser or an MCP client).
+
+By default only one native Desktop instance may run per user; a second launch
+prints a message to stderr and exits successfully. The lock file lives in
+<temp>/pixora-desktop (override directory with
+PIXORA_DESKTOP_SINGLE_INSTANCE_DIR).
 ";
 
 #[derive(Debug)]
@@ -115,6 +123,7 @@ struct Cli {
     token: Option<String>,
     attach_rpc: bool,
     recovery_dir: Option<String>,
+    single_instance: bool,
 }
 
 fn parse_args(args: &[String]) -> Result<Option<Cli>, String> {
@@ -125,6 +134,7 @@ fn parse_args(args: &[String]) -> Result<Option<Cli>, String> {
         token: None,
         attach_rpc: true,
         recovery_dir: None,
+        single_instance: true,
     };
     let mut index = 0usize;
     while index < args.len() {
@@ -198,6 +208,12 @@ fn parse_args(args: &[String]) -> Result<Option<Cli>, String> {
                 }
                 cli.recovery_dir = Some(value);
             }
+            "--allow-multiple" => {
+                if inline.is_some() {
+                    return Err("--allow-multiple does not take a value".into());
+                }
+                cli.single_instance = false;
+            }
             other => {
                 return Err(format!(
                     "Unknown argument {other:?}; run pixora-desktop-native --help for usage"
@@ -253,6 +269,24 @@ fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(cli) = parse_args(&args)? else {
         return Ok(());
+    };
+    // Keep the lock alive for the whole window lifetime; the OS releases it on
+    // exit or crash (no stale-lock cleanup required).
+    let _instance_lock = if cli.single_instance {
+        match SingleInstanceLock::try_acquire_native()
+            .map_err(|error| format!("Cannot acquire single-instance lock: {error}"))?
+        {
+            Some(mut lock) => {
+                let _ = lock.write_pid(std::process::id());
+                Some(lock)
+            }
+            None => {
+                write_stderr_line("pixora-desktop-native: Pixora Desktop is already running.");
+                return Ok(());
+            }
+        }
+    } else {
+        None
     };
     let policy = Policy::production_defaults();
     policy
@@ -449,6 +483,13 @@ mod tests {
         assert_eq!(cli.bind, "127.0.0.1");
         assert_eq!(cli.port, 0);
         assert!(cli.attach_rpc);
+        assert!(cli.single_instance);
+        let multiple = parse_args(&["--allow-multiple".into()])
+            .expect("allow multiple")
+            .expect("some cli");
+        assert!(!multiple.single_instance);
+        let err = parse_args(&["--allow-multiple=1".into()]).expect_err("inline value");
+        assert!(err.contains("does not take a value"), "{err}");
         assert!(parse_args(&["--help".into()]).expect("help").is_none());
         assert!(parse_args(&["--version".into()]).expect("version").is_none());
         let err = parse_args(&["--bind".into(), "0.0.0.0".into()]).expect_err("non-loopback");

@@ -32,6 +32,7 @@
 | Stage 9 | Реальный DEFLATE-энкодер (LZ77 + fixed/dynamic Huffman для `.pixora`/PNG/ASE/preview) | **Завершён** | [STAGE9_DEFLATE_ENCODER_REPORT.md](STAGE9_DEFLATE_ENCODER_REPORT.md), [STAGE9_DEFLATE_ENCODER_SPEC.md](STAGE9_DEFLATE_ENCODER_SPEC.md) |
 | Stage 10 | Desktop UI preview через two-phase Phase B (фоновый рендер preview без `Mutex<DesktopApp>`, latest-wins/stale guard) | **Завершён** | [STAGE10_UI_PHASE_B_PREVIEW_REPORT.md](STAGE10_UI_PHASE_B_PREVIEW_REPORT.md), [STAGE10_UI_PHASE_B_PREVIEW_SPEC.md](STAGE10_UI_PHASE_B_PREVIEW_SPEC.md) |
 | Stage 11 | Desktop Canvas View Phase B (`canvas_raw`/`canvas` вне `Mutex<DesktopApp>` на время композиции/PNG, latest-wins) | **Завершён** | [STAGE11_CANVAS_PHASE_B_REPORT.md](STAGE11_CANVAS_PHASE_B_REPORT.md), [STAGE11_CANVAS_PHASE_B_SPEC.md](STAGE11_CANVAS_PHASE_B_SPEC.md) |
+| Stage 12 | Release readiness polish: single-instance native окно, упаковка и оценка готовности продукта | **Завершён** | [STAGE12_RELEASE_READINESS_REPORT.md](STAGE12_RELEASE_READINESS_REPORT.md), [STAGE12_RELEASE_READINESS_SPEC.md](STAGE12_RELEASE_READINESS_SPEC.md), [PRODUCT_READINESS_ASSESSMENT.md](PRODUCT_READINESS_ASSESSMENT.md) |
 
 ---
 
