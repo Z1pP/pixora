@@ -11,9 +11,10 @@
 //! same kind/document supersedes older requests.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 
 use pixora_app::{
     CallOptions, CoreError, JsonValue, OriginMeta, PixoraApp, Policy, PreparedOperation, PreparedOutcome,
@@ -108,6 +109,93 @@ fn now_log_fields(fields: Vec<(&str, JsonValue)>) -> std::collections::BTreeMap<
         .into_iter()
         .map(|(key, value)| (key.to_string(), value))
         .collect()
+}
+
+fn modified_ms(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// One workspace file discovered for the Welcome screen recent list.
+struct RecentFile {
+    root_id: String,
+    root_name: String,
+    path: String,
+    file_name: String,
+    title: String,
+    size: i64,
+    modified_ms: i64,
+}
+
+fn scan_recent_files(
+    canonical_root: &Path,
+    dir: &Path,
+    root_id: &str,
+    root_name: &str,
+    depth: u32,
+    out: &mut Vec<RecentFile>,
+) {
+    if depth > 3 || out.len() >= 200 {
+        return;
+    }
+    let Ok(read_dir) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in read_dir.flatten() {
+        if out.len() >= 200 {
+            break;
+        }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            if name.starts_with('.')
+                || matches!(name.as_str(), "node_modules" | "target" | "dist" | "exports")
+            {
+                continue;
+            }
+            scan_recent_files(canonical_root, &path, root_id, root_name, depth + 1, out);
+            continue;
+        }
+        if !file_type.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "pixora" | "png" | "ase" | "aseprite") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let relative = path
+            .strip_prefix(canonical_root)
+            .ok()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| name.clone());
+        let title = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&name)
+            .to_string();
+        out.push(RecentFile {
+            root_id: root_id.to_string(),
+            root_name: root_name.to_string(),
+            path: relative,
+            file_name: name,
+            title,
+            size: meta.len() as i64,
+            modified_ms: modified_ms(&meta),
+        });
+    }
 }
 
 /// Kind of Desktop UI preview executed through the two-phase path.
@@ -1841,6 +1929,7 @@ impl DesktopApp {
                 ("path", relative.into()),
                 ("is_dir", is_dir.into()),
                 ("size", (meta.len() as i64).into()),
+                ("modified_ms", modified_ms(&meta).into()),
             ]));
         }
         entries.sort_by(|a, b| {
@@ -1859,6 +1948,86 @@ impl DesktopApp {
             ("subdir", sub.into()),
             ("entries", JsonValue::Array(entries)),
         ]))
+    }
+
+    /// Lists recent workspace documents (`.pixora`/`.png`/`.ase`) sorted by
+    /// file modification time and annotates entries that are currently open.
+    /// Read-only and bounded (depth 3, at most 200 scanned files per call).
+    pub fn list_recent_documents(&mut self) -> Result<JsonValue, UiError> {
+        let roots = self.state.settings.workspace_roots.clone();
+        let mut files: Vec<RecentFile> = Vec::new();
+        for root in &roots {
+            let root_path = PathBuf::from(&root.path);
+            let Ok(canonical_root) = std::fs::canonicalize(&root_path) else {
+                continue;
+            };
+            scan_recent_files(
+                &canonical_root,
+                &canonical_root,
+                &root.root_id,
+                &root.display_name,
+                0,
+                &mut files,
+            );
+        }
+        files.sort_by(|a, b| {
+            b.modified_ms
+                .cmp(&a.modified_ms)
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        files.dedup_by(|a, b| a.root_id == b.root_id && a.path.eq_ignore_ascii_case(&b.path));
+        files.truncate(24);
+
+        let open_tabs: Vec<(String, String, Option<String>, JsonValue)> = self
+            .state
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                let source = s_at(&tab.info, "source_path")?.replace('\\', "/");
+                Some((
+                    tab.id.clone(),
+                    source,
+                    tab.source_root_id.clone(),
+                    tab.info.clone(),
+                ))
+            })
+            .collect();
+
+        let mut entries = Vec::with_capacity(files.len());
+        for file in files {
+            let open = open_tabs.iter().find(|(_, source, root_id, _)| {
+                source.eq_ignore_ascii_case(&file.path)
+                    && root_id
+                        .as_deref()
+                        .is_none_or(|candidate| candidate == file.root_id)
+            });
+            let mut obj = json_obj(vec![
+                ("root_id", file.root_id.clone().into()),
+                ("root_name", file.root_name.clone().into()),
+                ("path", file.path.clone().into()),
+                ("file_name", file.file_name.clone().into()),
+                ("title", file.title.clone().into()),
+                ("size", file.size.into()),
+                ("modified_ms", file.modified_ms.into()),
+            ]);
+            if let Some((document_id, _, _, info)) = open {
+                obj.insert("open_document_id", document_id.clone());
+                if let Some(width) = i_at(info, "canvas.width") {
+                    obj.insert("width", JsonValue::from(width));
+                }
+                if let Some(height) = i_at(info, "canvas.height") {
+                    obj.insert("height", JsonValue::from(height));
+                }
+                if let Some(mode) = s_at(info, "color_mode") {
+                    obj.insert("color_mode", mode.to_string());
+                }
+                if let Some(revision) = i_at(info, "revision") {
+                    obj.insert("revision", JsonValue::from(revision));
+                }
+            }
+            entries.push(obj);
+        }
+        Ok(json_obj(vec![("entries", JsonValue::Array(entries))]))
     }
 
     // ------------------------------------------------------------------
@@ -1943,6 +2112,28 @@ impl DesktopApp {
             ("name", name.to_string().into()),
         ]);
         let data = self.api("rename_layer", params).map_err(|e| self.fail(e))?;
+        let _ = self.poll();
+        Ok(data)
+    }
+
+    /// Duplicates a non-group layer via the Application API and selects the copy.
+    pub fn duplicate_layer(
+        &mut self,
+        doc_id: &str,
+        layer_id: &str,
+        name: Option<&str>,
+    ) -> Result<JsonValue, UiError> {
+        let mut params = json_obj(vec![
+            ("document_id", doc_id.to_string().into()),
+            ("layer_id", layer_id.to_string().into()),
+        ]);
+        if let Some(name) = name.filter(|name| !name.trim().is_empty()) {
+            params.insert("name", name.to_string());
+        }
+        let data = self.api("duplicate_layer", params).map_err(|e| self.fail(e))?;
+        if let Some(new_layer_id) = s_at(&data, "layer_id").map(str::to_string) {
+            let _ = self.select_layer(doc_id, &new_layer_id);
+        }
         let _ = self.poll();
         Ok(data)
     }
@@ -4333,6 +4524,25 @@ impl DesktopApp {
                 let name = req_str(params, "name")?.to_string();
                 self.rename_layer(&doc_id, &layer_id, &name)
             }
+            "layer/duplicate" => {
+                let doc_id = self.require_doc_from_params(params)?;
+                let layer_id = param_str(params, "layer_id")
+                    .map(str::to_string)
+                    .or_else(|| {
+                        self.state
+                            .find_tab(&doc_id)
+                            .and_then(|tab| s_at(&tab.context, "context.active_layer_id"))
+                            .map(str::to_string)
+                    })
+                    .ok_or_else(|| {
+                        self.fail(UiError::new(
+                            "INVALID_ARGUMENT",
+                            "Missing required parameter 'layer_id'",
+                        ))
+                    })?;
+                let name = param_str(params, "name").map(str::to_string);
+                self.duplicate_layer(&doc_id, &layer_id, name.as_deref())
+            }
             "layer/move" => {
                 let doc_id = self.require_doc_from_params(params)?;
                 let layer_id = req_str(params, "layer_id")?.to_string();
@@ -4552,6 +4762,7 @@ impl DesktopApp {
                 let subdir = param_str(params, "subdir").unwrap_or("");
                 self.list_workspace_entries(root_id, subdir)
             }
+            "recent/list" => self.list_recent_documents(),
             "ai/takeover" => {
                 let doc_id = self.require_doc_from_params(params)?;
                 self.takeover(&doc_id)
