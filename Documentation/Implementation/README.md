@@ -35,6 +35,7 @@
 | Stage 12 | Release readiness polish: single-instance native окно, упаковка и оценка готовности продукта | **Завершён** | [STAGE12_RELEASE_READINESS_REPORT.md](STAGE12_RELEASE_READINESS_REPORT.md), [STAGE12_RELEASE_READINESS_SPEC.md](STAGE12_RELEASE_READINESS_SPEC.md), [PRODUCT_READINESS_ASSESSMENT.md](PRODUCT_READINESS_ASSESSMENT.md) |
 | Stage 13 | Форматы: PNG 16-bit/Adam7 reader, GIF dither (`floyd_steinberg`/`bayer`) и diff-кадры (`optimize_frames`) | **Завершён** | [STAGE13_FORMATS_REPORT.md](STAGE13_FORMATS_REPORT.md), [STAGE13_FORMATS_SPEC.md](STAGE13_FORMATS_SPEC.md) |
 | Stage 14 | Release readiness: версия 1.0.0, автоматизированный browser smoke E2E (CDP), пересборка и верификация бандла | **Завершён** | [STAGE14_RELEASE_E2E_REPORT.md](STAGE14_RELEASE_E2E_REPORT.md), [STAGE14_RELEASE_E2E_SPEC.md](STAGE14_RELEASE_E2E_SPEC.md) |
+| Stage 15 | Release pipeline: CI-упаковка (release workflow), архивы zip/tar.gz, native window `--smoke` в CI (Windows/Linux/macOS) | **Завершён** | [STAGE15_RELEASE_PIPELINE_REPORT.md](STAGE15_RELEASE_PIPELINE_REPORT.md), [STAGE15_RELEASE_PIPELINE_SPEC.md](STAGE15_RELEASE_PIPELINE_SPEC.md) |
 
 ---
 

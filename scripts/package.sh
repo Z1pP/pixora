@@ -34,6 +34,8 @@ cp Documentation/Implementation/STAGE13_FORMATS_REPORT.md "$BUNDLE/"
 cp Documentation/Implementation/STAGE13_FORMATS_SPEC.md "$BUNDLE/"
 cp Documentation/Implementation/STAGE14_RELEASE_E2E_REPORT.md "$BUNDLE/"
 cp Documentation/Implementation/STAGE14_RELEASE_E2E_SPEC.md "$BUNDLE/"
+cp Documentation/Implementation/STAGE15_RELEASE_PIPELINE_REPORT.md "$BUNDLE/"
+cp Documentation/Implementation/STAGE15_RELEASE_PIPELINE_SPEC.md "$BUNDLE/"
 "$BUNDLE/pixora-desktop" --version
 "$BUNDLE/pixora-desktop-native" --version
 "$BUNDLE/pixora-mcp" --version
@@ -47,4 +49,8 @@ cp Documentation/Implementation/STAGE14_RELEASE_E2E_SPEC.md "$BUNDLE/"
   fi
   mv ../.pixora-sha256.tmp SHA256SUMS.txt
 )
+ARCHIVE="$OUT_DIR/pixora-$VERSION-$OS-$ARCH.tar.gz"
+rm -f "$ARCHIVE"
+tar -czf "$ARCHIVE" -C "$OUT_DIR" "$(basename "$BUNDLE")"
 echo "Bundle ready: $BUNDLE"
+echo "Archive: $ARCHIVE"

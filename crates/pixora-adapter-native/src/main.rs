@@ -33,6 +33,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 use pixora_app::Policy;
 use pixora_desktop::{DesktopApp, SingleInstanceLock, WebServer};
@@ -49,6 +50,10 @@ const WINDOW_HEIGHT: f64 = 900.0;
 const WINDOW_MIN_WIDTH: f64 = 800.0;
 const WINDOW_MIN_HEIGHT: f64 = 600.0;
 const IPC_CLOSE_MESSAGE: &str = "pixora:close";
+const WEBVIEW_DATA_DIR_ENV: &str = "PIXORA_DESKTOP_WEBVIEW_DATA_DIR";
+const IPC_SMOKE_OK: &str = "pixora:smoke-ok";
+const IPC_SMOKE_FAIL: &str = "pixora:smoke-fail";
+const SMOKE_TIMEOUT_SECS: u64 = 20;
 const WINDOW_ICON_RGBA: &[u8] = include_bytes!("../assets/icon_128.rgba");
 const WINDOW_ICON_SIDE: u32 = 128;
 const CLOSE_REQUEST_SCRIPT: &str = r#"(function () {
@@ -57,10 +62,23 @@ const CLOSE_REQUEST_SCRIPT: &str = r#"(function () {
   }
   return "fallback";
 })()"#;
+const SMOKE_SCRIPT: &str = r#"(async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  for (let i = 0; i < 150; i++) {
+    if (document.title === "Pixora" && document.querySelector('[data-action="dialog-new"]')) {
+      window.ipc.postMessage("pixora:smoke-ok");
+      return;
+    }
+    await sleep(100);
+  }
+  window.ipc.postMessage("pixora:smoke-fail");
+})()"#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NativeEvent {
     Close,
+    SmokeOk,
+    SmokeFail,
 }
 
 fn write_stdout(text: &str) {
@@ -71,6 +89,12 @@ fn write_stdout(text: &str) {
 fn write_stdout_line(text: &str) {
     let mut out = std::io::stdout();
     let _ = writeln!(out, "{text}");
+}
+
+fn resolve_webview_data_dir(override_dir: Option<PathBuf>) -> PathBuf {
+    override_dir
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| std::env::temp_dir().join("pixora-desktop").join("webview-data"))
 }
 
 fn load_window_icon() -> Option<tao::window::Icon> {
@@ -88,7 +112,7 @@ pixora-desktop-native - Pixora Desktop in a native OS window (WebView2 / WKWebVi
 USAGE:
     pixora-desktop-native [--workspace <dir>] [--bind <127.0.0.1|[::1]>] [--port <0..65535>]
                           [--token <token>] [--no-mcp-attach] [--recovery-dir <dir>]
-                          [--allow-multiple]
+                          [--allow-multiple] [--smoke]
 
 OPTIONS:
     --workspace <dir>    Writable workspace root to register at startup (default: current directory).
@@ -101,6 +125,9 @@ OPTIONS:
                          or <temp>/pixora-desktop/recovery).
     --allow-multiple     Allow multiple native Desktop instances (disables the
                          default single-instance lock).
+    --smoke              Open the native window, wait until the embedded SPA loads
+                         (title Pixora + New button), print a smoke result and exit
+                         (0 on success, 2 on failure/timeout). Intended for CI.
     --version            Print version.
     --help               Print this help.
 
@@ -112,7 +139,9 @@ be used from other tools (for example a separate browser or an MCP client).
 By default only one native Desktop instance may run per user; a second launch
 prints a message to stderr and exits successfully. The lock file lives in
 <temp>/pixora-desktop (override directory with
-PIXORA_DESKTOP_SINGLE_INSTANCE_DIR).
+PIXORA_DESKTOP_SINGLE_INSTANCE_DIR). WebView data lives in
+<temp>/pixora-desktop/webview-data (override with
+PIXORA_DESKTOP_WEBVIEW_DATA_DIR), never next to the executable.
 ";
 
 #[derive(Debug)]
@@ -124,6 +153,7 @@ struct Cli {
     attach_rpc: bool,
     recovery_dir: Option<String>,
     single_instance: bool,
+    smoke: bool,
 }
 
 fn parse_args(args: &[String]) -> Result<Option<Cli>, String> {
@@ -135,6 +165,7 @@ fn parse_args(args: &[String]) -> Result<Option<Cli>, String> {
         attach_rpc: true,
         recovery_dir: None,
         single_instance: true,
+        smoke: false,
     };
     let mut index = 0usize;
     while index < args.len() {
@@ -213,6 +244,12 @@ fn parse_args(args: &[String]) -> Result<Option<Cli>, String> {
                     return Err("--allow-multiple does not take a value".into());
                 }
                 cli.single_instance = false;
+            }
+            "--smoke" => {
+                if inline.is_some() {
+                    return Err("--smoke does not take a value".into());
+                }
+                cli.smoke = true;
             }
             other => {
                 return Err(format!(
@@ -356,16 +393,33 @@ fn run() -> Result<(), String> {
         }
     };
     let origin = origin_prefix(&url);
+    let webview_data_dir = resolve_webview_data_dir(
+        std::env::var_os(WEBVIEW_DATA_DIR_ENV)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from),
+    );
+    std::fs::create_dir_all(&webview_data_dir).map_err(|error| {
+        format!(
+            "Cannot create WebView data directory {}: {error}",
+            webview_data_dir.display()
+        )
+    })?;
+    let mut web_context = wry::WebContext::new(Some(webview_data_dir));
     let ipc_proxy = event_loop.create_proxy();
-    let builder = WebViewBuilder::new()
+    let builder = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_url(&url)
         .with_navigation_handler(move |target| is_allowed_navigation(&target, &origin))
         .with_new_window_req_handler(|_url, _features| wry::NewWindowResponse::Deny)
         .with_general_autofill_enabled(false)
         .with_hotkeys_zoom(false)
         .with_ipc_handler(move |request| {
-            if request.body().as_str() == IPC_CLOSE_MESSAGE {
+            let body = request.body().as_str();
+            if body == IPC_CLOSE_MESSAGE {
                 let _ = ipc_proxy.send_event(NativeEvent::Close);
+            } else if body == IPC_SMOKE_OK {
+                let _ = ipc_proxy.send_event(NativeEvent::SmokeOk);
+            } else if body == IPC_SMOKE_FAIL {
+                let _ = ipc_proxy.send_event(NativeEvent::SmokeFail);
             }
         });
     let webview = match build_webview(builder, &window) {
@@ -377,7 +431,26 @@ fn run() -> Result<(), String> {
         }
     };
 
+    let smoke_mode = cli.smoke;
+    let smoke_ok = Arc::new(AtomicBool::new(false));
+    let smoke_failed = Arc::new(AtomicBool::new(false));
+    if smoke_mode {
+        let smoke_proxy = event_loop.create_proxy();
+        if webview
+            .evaluate_script_with_callback(SMOKE_SCRIPT, |_| {})
+            .is_err()
+        {
+            let _ = smoke_proxy.send_event(NativeEvent::SmokeFail);
+        }
+        let timeout_proxy = event_loop.create_proxy();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(SMOKE_TIMEOUT_SECS));
+            let _ = timeout_proxy.send_event(NativeEvent::SmokeFail);
+        });
+    }
     let close_proxy = event_loop.create_proxy();
+    let smoke_ok_flag = Arc::clone(&smoke_ok);
+    let smoke_failed_flag = Arc::clone(&smoke_failed);
     let _exit_code = event_loop.run_return(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         // Keep the webview alive for the whole event loop lifetime.
@@ -387,6 +460,11 @@ fn run() -> Result<(), String> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
+                if smoke_mode {
+                    smoke_failed_flag.store(true, Ordering::SeqCst);
+                    *control_flow = ControlFlow::Exit;
+                    return;
+                }
                 // Let the page show its unsaved-changes confirmation; it replies
                 // through `window.ipc.postMessage("pixora:close")` when closing
                 // is safe (or immediately if nothing is unsaved).
@@ -405,15 +483,31 @@ fn run() -> Result<(), String> {
             Event::UserEvent(NativeEvent::Close) => {
                 *control_flow = ControlFlow::Exit;
             }
+            Event::UserEvent(NativeEvent::SmokeOk) if smoke_mode => {
+                smoke_ok_flag.store(true, Ordering::SeqCst);
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(NativeEvent::SmokeFail) if smoke_mode => {
+                smoke_failed_flag.store(true, Ordering::SeqCst);
+                *control_flow = ControlFlow::Exit;
+            }
             _ => {}
         }
     });
     drop(window);
+    drop(web_context);
     stop.store(true, Ordering::SeqCst);
     match server_thread.join() {
         Ok(Ok(())) => {}
         Ok(Err(error)) => write_stderr_line(&format!("pixora-desktop-native: UI server error: {error}")),
         Err(_) => write_stderr_line("pixora-desktop-native: UI server thread panicked"),
+    }
+    if smoke_mode {
+        if smoke_ok.load(Ordering::SeqCst) && !smoke_failed.load(Ordering::SeqCst) {
+            write_stdout_line("Pixora Desktop native smoke: ok");
+            return Ok(());
+        }
+        return Err("native window smoke check failed (SPA did not load or timed out)".into());
     }
     Ok(())
 }
@@ -475,6 +569,24 @@ mod tests {
         assert!(CLOSE_REQUEST_SCRIPT.contains("window.pixoraRequestClose"));
         assert!(CLOSE_REQUEST_SCRIPT.contains("fallback"));
         assert_eq!(IPC_CLOSE_MESSAGE, "pixora:close");
+        assert!(SMOKE_SCRIPT.contains("pixora:smoke-ok"));
+        assert!(SMOKE_SCRIPT.contains("pixora:smoke-fail"));
+        assert_eq!(IPC_SMOKE_OK, "pixora:smoke-ok");
+        assert_eq!(IPC_SMOKE_FAIL, "pixora:smoke-fail");
+    }
+
+    #[test]
+    fn webview_data_dir_uses_override_or_temp_default() {
+        let custom = PathBuf::from("custom-webview-data");
+        assert_eq!(resolve_webview_data_dir(Some(custom.clone())), custom);
+        assert_eq!(
+            resolve_webview_data_dir(Some(PathBuf::new())),
+            std::env::temp_dir().join("pixora-desktop").join("webview-data")
+        );
+        assert_eq!(
+            resolve_webview_data_dir(None),
+            std::env::temp_dir().join("pixora-desktop").join("webview-data")
+        );
     }
 
     #[test]
@@ -489,6 +601,11 @@ mod tests {
             .expect("some cli");
         assert!(!multiple.single_instance);
         let err = parse_args(&["--allow-multiple=1".into()]).expect_err("inline value");
+        assert!(err.contains("does not take a value"), "{err}");
+        let smoke = parse_args(&["--smoke".into()]).expect("smoke").expect("some cli");
+        assert!(smoke.smoke);
+        assert!(!cli.smoke);
+        let err = parse_args(&["--smoke=1".into()]).expect_err("inline smoke value");
         assert!(err.contains("does not take a value"), "{err}");
         assert!(parse_args(&["--help".into()]).expect("help").is_none());
         assert!(parse_args(&["--version".into()]).expect("version").is_none());
