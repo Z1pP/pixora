@@ -1028,9 +1028,9 @@ fn export_gif_selection_loop_scale_background_and_palettes() {
         "export_gif",
         obj(vec![
             ("document_id", fx.doc.clone().into()),
-            ("dither", "bayer".into()),
+            ("dither", "threshold".into()),
         ]),
-        "UNSUPPORTED_PARAMETER",
+        "INVALID_ARGUMENT",
     );
     call_err(
         &mut t,

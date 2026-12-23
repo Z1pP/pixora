@@ -33,6 +33,7 @@
 | Stage 10 | Desktop UI preview через two-phase Phase B (фоновый рендер preview без `Mutex<DesktopApp>`, latest-wins/stale guard) | **Завершён** | [STAGE10_UI_PHASE_B_PREVIEW_REPORT.md](STAGE10_UI_PHASE_B_PREVIEW_REPORT.md), [STAGE10_UI_PHASE_B_PREVIEW_SPEC.md](STAGE10_UI_PHASE_B_PREVIEW_SPEC.md) |
 | Stage 11 | Desktop Canvas View Phase B (`canvas_raw`/`canvas` вне `Mutex<DesktopApp>` на время композиции/PNG, latest-wins) | **Завершён** | [STAGE11_CANVAS_PHASE_B_REPORT.md](STAGE11_CANVAS_PHASE_B_REPORT.md), [STAGE11_CANVAS_PHASE_B_SPEC.md](STAGE11_CANVAS_PHASE_B_SPEC.md) |
 | Stage 12 | Release readiness polish: single-instance native окно, упаковка и оценка готовности продукта | **Завершён** | [STAGE12_RELEASE_READINESS_REPORT.md](STAGE12_RELEASE_READINESS_REPORT.md), [STAGE12_RELEASE_READINESS_SPEC.md](STAGE12_RELEASE_READINESS_SPEC.md), [PRODUCT_READINESS_ASSESSMENT.md](PRODUCT_READINESS_ASSESSMENT.md) |
+| Stage 13 | Форматы: PNG 16-bit/Adam7 reader, GIF dither (`floyd_steinberg`/`bayer`) и diff-кадры (`optimize_frames`) | **Завершён** | [STAGE13_FORMATS_REPORT.md](STAGE13_FORMATS_REPORT.md), [STAGE13_FORMATS_SPEC.md](STAGE13_FORMATS_SPEC.md) |
 
 ---
 

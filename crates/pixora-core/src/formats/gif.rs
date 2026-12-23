@@ -1,5 +1,6 @@
 //! GIF89a animated export (global/per-frame palettes, median-cut
-//! quantization, LZW) and a minimal parser/decoder used for verification.
+//! quantization, optional Floyd–Steinberg/Bayer dithering, changed-rectangle
+//! diff frames, LZW) and a minimal parser/decoder used for verification.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,6 +33,41 @@ impl GifPaletteMode {
     }
 }
 
+/// GIF palette dithering mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GifDitherMode {
+    /// Nearest palette color without dithering.
+    None,
+    /// Floyd–Steinberg error diffusion.
+    FloydSteinberg,
+    /// Ordered Bayer 4×4 dithering.
+    Bayer,
+}
+
+impl GifDitherMode {
+    /// Parses `none`, `floyd_steinberg` or `bayer`.
+    pub fn parse(input: &str) -> CoreResult<Self> {
+        match input {
+            "none" => Ok(GifDitherMode::None),
+            "floyd_steinberg" => Ok(GifDitherMode::FloydSteinberg),
+            "bayer" => Ok(GifDitherMode::Bayer),
+            other => Err(CoreError::invalid_argument(format!(
+                "Unsupported GIF dither mode {other:?} (expected none, floyd_steinberg or bayer)"
+            ))
+            .with_details(JsonValue::object([("field", "dither".into())]))),
+        }
+    }
+
+    /// Canonical wire name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            GifDitherMode::None => "none",
+            GifDitherMode::FloydSteinberg => "floyd_steinberg",
+            GifDitherMode::Bayer => "bayer",
+        }
+    }
+}
+
 /// GIF encoding options.
 #[derive(Clone, Debug)]
 pub struct GifOptions {
@@ -41,6 +77,11 @@ pub struct GifOptions {
     pub max_colors: u16,
     /// Palette selection mode.
     pub palette_mode: GifPaletteMode,
+    /// Palette mapping dithering mode.
+    pub dither: GifDitherMode,
+    /// Emit changed-rectangle diff frames (disposal 1) when the sequence has
+    /// no opaque-to-transparent erasures; falls back to full frames otherwise.
+    pub optimize_frames: bool,
 }
 
 impl Default for GifOptions {
@@ -49,6 +90,8 @@ impl Default for GifOptions {
             loop_count: 0,
             max_colors: 256,
             palette_mode: GifPaletteMode::Auto,
+            dither: GifDitherMode::None,
+            optimize_frames: false,
         }
     }
 }
@@ -83,6 +126,10 @@ pub struct GifEncodeResult {
     pub per_frame_palettes: u32,
     /// True when quantization reduced colors.
     pub colors_reduced: bool,
+    /// Dithering mode used for palette mapping.
+    pub dither: GifDitherMode,
+    /// True when changed-rectangle diff frames were emitted.
+    pub optimized_frames: bool,
     /// Non-fatal warnings (`GIF_DELAY_ROUNDED`, `COLORS_REDUCED`).
     pub warnings: Vec<JsonValue>,
 }
@@ -125,35 +172,158 @@ struct IndexedFrame {
     palette: Vec<[u8; 3]>,
     transparent_index: Option<u8>,
     local: bool,
+    left: u16,
+    top: u16,
+    width: u16,
+    height: u16,
+    disposal: u8,
 }
 
-fn map_to_palette(rgba: &[u8], palette: &[[u8; 3]], transparent_index: Option<u8>) -> CoreResult<Vec<u8>> {
-    let colors: Vec<Rgba8> = palette
+const BAYER_4X4: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+
+fn clamp_channel(value: f32) -> u8 {
+    value.round().clamp(0.0, 255.0) as u8
+}
+
+fn map_to_palette(
+    rgba: &[u8],
+    width: usize,
+    palette: &[[u8; 3]],
+    transparent_index: Option<u8>,
+    dither: GifDitherMode,
+) -> CoreResult<Vec<u8>> {
+    let opaque: Vec<(u8, Rgba8)> = palette
         .iter()
-        .map(|rgb| Rgba8::new(rgb[0], rgb[1], rgb[2], 255))
+        .enumerate()
+        .filter(|(index, _)| Some(*index as u8) != transparent_index)
+        .map(|(index, rgb)| (index as u8, Rgba8::new(rgb[0], rgb[1], rgb[2], 255)))
         .collect();
-    let mut cache: BTreeMap<[u8; 3], u8> = BTreeMap::new();
-    for (index, rgb) in palette.iter().enumerate() {
-        cache.insert(*rgb, index as u8);
+    if opaque.is_empty() {
+        return Err(invalid("Palette has no opaque colors"));
     }
-    let mut indices = Vec::with_capacity(rgba.len() / 4);
-    for chunk in rgba.as_chunks::<4>().0 {
-        if chunk[3] < 128 {
-            let Some(t) = transparent_index else {
-                return Err(invalid("Transparent pixel has no transparent palette index"));
-            };
-            indices.push(t);
-            continue;
+    let colors: Vec<Rgba8> = opaque.iter().map(|(_, color)| *color).collect();
+    let pixel_count = rgba.len() / 4;
+    if width == 0 || !pixel_count.is_multiple_of(width) {
+        return Err(invalid("GIF frame buffer does not match dimensions"));
+    }
+    let mut indices = Vec::with_capacity(pixel_count);
+    match dither {
+        GifDitherMode::None => {
+            let mut cache: BTreeMap<[u8; 3], u8> = BTreeMap::new();
+            for &(index, color) in &opaque {
+                cache.entry([color.r, color.g, color.b]).or_insert(index);
+            }
+            for chunk in rgba.as_chunks::<4>().0 {
+                if chunk[3] < 128 {
+                    let Some(t) = transparent_index else {
+                        return Err(invalid("Transparent pixel has no transparent palette index"));
+                    };
+                    indices.push(t);
+                    continue;
+                }
+                let key = [chunk[0], chunk[1], chunk[2]];
+                if let Some(&index) = cache.get(&key) {
+                    indices.push(index);
+                } else {
+                    let target = Rgba8::new(key[0], key[1], key[2], 255);
+                    let nearest =
+                        nearest_index_in_slice(target, &colors).ok_or_else(|| invalid("Palette is empty"))?;
+                    let index = opaque[nearest].0;
+                    cache.insert(key, index);
+                    indices.push(index);
+                }
+            }
         }
-        let key = [chunk[0], chunk[1], chunk[2]];
-        if let Some(&index) = cache.get(&key) {
-            indices.push(index);
-        } else {
-            let target = Rgba8::new(key[0], key[1], key[2], 255);
-            let index =
-                nearest_index_in_slice(target, &colors).ok_or_else(|| invalid("Palette is empty"))? as u8;
-            cache.insert(key, index);
-            indices.push(index);
+        GifDitherMode::FloydSteinberg => {
+            let height = pixel_count / width;
+            let mut errors = vec![[0.0f32; 3]; width * height];
+            for y in 0..height {
+                for x in 0..width {
+                    let pixel = y * width + x;
+                    let chunk = &rgba[pixel * 4..pixel * 4 + 4];
+                    if chunk[3] < 128 {
+                        let Some(t) = transparent_index else {
+                            return Err(invalid("Transparent pixel has no transparent palette index"));
+                        };
+                        indices.push(t);
+                        continue;
+                    }
+                    let error = errors[pixel];
+                    let adjusted = [
+                        (f32::from(chunk[0]) + error[0]).clamp(0.0, 255.0),
+                        (f32::from(chunk[1]) + error[1]).clamp(0.0, 255.0),
+                        (f32::from(chunk[2]) + error[2]).clamp(0.0, 255.0),
+                    ];
+                    let target = Rgba8::new(
+                        clamp_channel(adjusted[0]),
+                        clamp_channel(adjusted[1]),
+                        clamp_channel(adjusted[2]),
+                        255,
+                    );
+                    let nearest =
+                        nearest_index_in_slice(target, &colors).ok_or_else(|| invalid("Palette is empty"))?;
+                    indices.push(opaque[nearest].0);
+                    let chosen = colors[nearest];
+                    let diffuse = [
+                        adjusted[0] - f32::from(chosen.r),
+                        adjusted[1] - f32::from(chosen.g),
+                        adjusted[2] - f32::from(chosen.b),
+                    ];
+                    if x + 1 < width {
+                        let next = &mut errors[pixel + 1];
+                        for channel in 0..3 {
+                            next[channel] += diffuse[channel] * (7.0 / 16.0);
+                        }
+                    }
+                    if y + 1 < height {
+                        if x > 0 {
+                            let next = &mut errors[pixel + width - 1];
+                            for channel in 0..3 {
+                                next[channel] += diffuse[channel] * (3.0 / 16.0);
+                            }
+                        }
+                        {
+                            let next = &mut errors[pixel + width];
+                            for channel in 0..3 {
+                                next[channel] += diffuse[channel] * (5.0 / 16.0);
+                            }
+                        }
+                        if x + 1 < width {
+                            let next = &mut errors[pixel + width + 1];
+                            for channel in 0..3 {
+                                next[channel] += diffuse[channel] * (1.0 / 16.0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        GifDitherMode::Bayer => {
+            const SPREAD: f32 = 32.0;
+            let height = pixel_count / width;
+            for y in 0..height {
+                for x in 0..width {
+                    let pixel = y * width + x;
+                    let chunk = &rgba[pixel * 4..pixel * 4 + 4];
+                    if chunk[3] < 128 {
+                        let Some(t) = transparent_index else {
+                            return Err(invalid("Transparent pixel has no transparent palette index"));
+                        };
+                        indices.push(t);
+                        continue;
+                    }
+                    let offset = ((f32::from(BAYER_4X4[y % 4][x % 4]) + 0.5) / 16.0 - 0.5) * SPREAD;
+                    let target = Rgba8::new(
+                        clamp_channel(f32::from(chunk[0]) + offset),
+                        clamp_channel(f32::from(chunk[1]) + offset),
+                        clamp_channel(f32::from(chunk[2]) + offset),
+                        255,
+                    );
+                    let nearest =
+                        nearest_index_in_slice(target, &colors).ok_or_else(|| invalid("Palette is empty"))?;
+                    indices.push(opaque[nearest].0);
+                }
+            }
         }
     }
     Ok(indices)
@@ -210,10 +380,15 @@ fn quantize_frame_palette(
     (palette, transparent_index, reduced)
 }
 
-fn build_global_palette(frames: &[GifFrameInput], limit: usize) -> (Vec<[u8; 3]>, Option<u8>, bool) {
-    let any_transparent = frames
-        .iter()
-        .any(|f| f.rgba.as_chunks::<4>().0.iter().any(|c| c[3] < 128));
+fn build_global_palette(
+    frames: &[GifFrameInput],
+    limit: usize,
+    reserve_transparent: bool,
+) -> (Vec<[u8; 3]>, Option<u8>, bool) {
+    let any_transparent = reserve_transparent
+        || frames
+            .iter()
+            .any(|f| f.rgba.as_chunks::<4>().0.iter().any(|c| c[3] < 128));
     let opaque_limit = if any_transparent {
         limit.saturating_sub(1).max(1)
     } else {
@@ -456,6 +631,145 @@ fn append_palette(out: &mut Vec<u8>, palette: &[[u8; 3]]) {
     }
 }
 
+fn frame_palette<'a>(
+    indexed: &'a IndexedFrame,
+    global: Option<&'a (Vec<[u8; 3]>, Option<u8>)>,
+) -> &'a [[u8; 3]] {
+    if indexed.local {
+        &indexed.palette
+    } else {
+        global.map(|(palette, _)| palette.as_slice()).unwrap_or(&[])
+    }
+}
+
+fn frame_display_rgba(indexed: &IndexedFrame, global: Option<&(Vec<[u8; 3]>, Option<u8>)>) -> Vec<u8> {
+    let palette = frame_palette(indexed, global);
+    let mut out = vec![0u8; indexed.indices.len() * 4];
+    for (pixel, &index) in indexed.indices.iter().enumerate() {
+        if indexed.transparent_index == Some(index) {
+            continue;
+        }
+        let rgb = palette.get(usize::from(index)).copied().unwrap_or([0, 0, 0]);
+        let offset = pixel * 4;
+        out[offset..offset + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+    }
+    out
+}
+
+fn frames_have_erasure(frames: &[GifFrameInput]) -> bool {
+    for pair in frames.windows(2) {
+        let prev = &pair[0].rgba;
+        let cur = &pair[1].rgba;
+        for (before, after) in prev.as_chunks::<4>().0.iter().zip(cur.as_chunks::<4>().0.iter()) {
+            if before[3] >= 128 && after[3] < 128 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn build_diff_frames(
+    full_frames: &[IndexedFrame],
+    global: Option<&(Vec<[u8; 3]>, Option<u8>)>,
+    width: u32,
+    height: u32,
+) -> Option<Vec<IndexedFrame>> {
+    if full_frames.is_empty() {
+        return Some(Vec::new());
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let displays: Vec<Vec<u8>> = full_frames
+        .iter()
+        .map(|frame| frame_display_rgba(frame, global))
+        .collect();
+    let mut out = Vec::with_capacity(full_frames.len());
+    let first = &full_frames[0];
+    out.push(IndexedFrame {
+        indices: first.indices.clone(),
+        palette: first.palette.clone(),
+        transparent_index: first.transparent_index,
+        local: first.local,
+        left: 0,
+        top: 0,
+        width: width as u16,
+        height: height as u16,
+        disposal: 1,
+    });
+    for index in 1..full_frames.len() {
+        let prev = &displays[index - 1];
+        let cur = &displays[index];
+        let mut min_x = usize::MAX;
+        let mut min_y = usize::MAX;
+        let mut max_x = 0usize;
+        let mut max_y = 0usize;
+        let mut any = false;
+        for y in 0..h {
+            for x in 0..w {
+                let pixel = y * w + x;
+                let offset = pixel * 4;
+                if prev[offset..offset + 4] != cur[offset..offset + 4] {
+                    any = true;
+                    min_x = min_x.min(x);
+                    min_y = min_y.min(y);
+                    max_x = max_x.max(x);
+                    max_y = max_y.max(y);
+                    if Some(full_frames[index].indices[pixel]) == full_frames[index].transparent_index {
+                        return None;
+                    }
+                }
+            }
+        }
+        let frame = &full_frames[index];
+        let transparent = frame.transparent_index?;
+        if !any {
+            out.push(IndexedFrame {
+                indices: vec![transparent],
+                palette: frame.palette.clone(),
+                transparent_index: Some(transparent),
+                local: frame.local,
+                left: 0,
+                top: 0,
+                width: 1,
+                height: 1,
+                disposal: 1,
+            });
+            continue;
+        }
+        let rect_w = max_x - min_x + 1;
+        let rect_h = max_y - min_y + 1;
+        let mut indices = Vec::with_capacity(rect_w * rect_h);
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let pixel = y * w + x;
+                let offset = pixel * 4;
+                if prev[offset..offset + 4] == cur[offset..offset + 4] {
+                    indices.push(transparent);
+                } else {
+                    let frame_index = frame.indices[pixel];
+                    if Some(frame_index) == frame.transparent_index {
+                        return None;
+                    }
+                    indices.push(frame_index);
+                }
+            }
+        }
+        out.push(IndexedFrame {
+            indices,
+            palette: frame.palette.clone(),
+            transparent_index: Some(transparent),
+            local: frame.local,
+            left: min_x as u16,
+            top: min_y as u16,
+            width: rect_w as u16,
+            height: rect_h as u16,
+            disposal: 1,
+        });
+    }
+    Some(out)
+}
+
 /// Encodes an animated GIF89a.
 pub fn encode_gif(
     frames: &[GifFrameInput],
@@ -480,63 +794,79 @@ pub fn encode_gif(
     }
     let limit = usize::from(options.max_colors);
     let mut warnings = Vec::new();
+    let optimize_requested = options.optimize_frames && frames.len() > 1;
+    let use_diff = optimize_requested && !frames_have_erasure(frames);
     let mut indexed_frames: Vec<IndexedFrame> = Vec::with_capacity(frames.len());
     let mut global_palette: Option<(Vec<[u8; 3]>, Option<u8>)> = None;
     let mut colors_reduced = false;
     let unique_colors = sorted_unique_colors(frames);
-    let any_transparent = frames
-        .iter()
-        .any(|f| f.rgba.as_chunks::<4>().0.iter().any(|c| c[3] < 128));
+    let any_transparent = use_diff
+        || frames
+            .iter()
+            .any(|f| f.rgba.as_chunks::<4>().0.iter().any(|c| c[3] < 128));
     let opaque_limit = if any_transparent {
         limit.saturating_sub(1).max(1)
     } else {
         limit
     };
+    let full_frame = |indices: Vec<u8>,
+                      palette: Vec<[u8; 3]>,
+                      transparent_index: Option<u8>,
+                      local: bool|
+     -> IndexedFrame {
+        IndexedFrame {
+            indices,
+            palette,
+            transparent_index,
+            local,
+            left: 0,
+            top: 0,
+            width: width as u16,
+            height: height as u16,
+            disposal: if transparent_index.is_some() { 2 } else { 1 },
+        }
+    };
     match options.palette_mode {
         GifPaletteMode::Auto if unique_colors.len() <= opaque_limit => {
-            let (palette, transparent, reduced) = build_global_palette(frames, limit);
+            let (palette, transparent, reduced) = build_global_palette(frames, limit, use_diff);
             colors_reduced |= reduced;
             global_palette = Some((palette.clone(), transparent));
             for frame in frames {
-                let indices = map_to_palette(&frame.rgba, &palette, transparent)?;
-                indexed_frames.push(IndexedFrame {
-                    indices,
-                    palette: Vec::new(),
-                    transparent_index: transparent,
-                    local: false,
-                });
+                let indices =
+                    map_to_palette(&frame.rgba, width as usize, &palette, transparent, options.dither)?;
+                indexed_frames.push(full_frame(indices, Vec::new(), transparent, false));
             }
         }
         GifPaletteMode::Global => {
-            let (palette, transparent, reduced) = build_global_palette(frames, limit);
+            let (palette, transparent, reduced) = build_global_palette(frames, limit, use_diff);
             colors_reduced |= reduced;
             global_palette = Some((palette.clone(), transparent));
             for frame in frames {
-                let indices = map_to_palette(&frame.rgba, &palette, transparent)?;
-                indexed_frames.push(IndexedFrame {
-                    indices,
-                    palette: Vec::new(),
-                    transparent_index: transparent,
-                    local: false,
-                });
+                let indices =
+                    map_to_palette(&frame.rgba, width as usize, &palette, transparent, options.dither)?;
+                indexed_frames.push(full_frame(indices, Vec::new(), transparent, false));
             }
         }
         GifPaletteMode::Auto | GifPaletteMode::PerFrame => {
             for frame in frames {
-                let frame_transparent = frame.rgba.as_chunks::<4>().0.iter().any(|c| c[3] < 128);
+                let frame_transparent = use_diff || frame.rgba.as_chunks::<4>().0.iter().any(|c| c[3] < 128);
                 let (palette, transparent, reduced) =
                     quantize_frame_palette(&frame.rgba, limit, frame_transparent);
                 colors_reduced |= reduced;
-                let indices = map_to_palette(&frame.rgba, &palette, transparent)?;
-                indexed_frames.push(IndexedFrame {
-                    indices,
-                    palette,
-                    transparent_index: transparent,
-                    local: true,
-                });
+                let indices =
+                    map_to_palette(&frame.rgba, width as usize, &palette, transparent, options.dither)?;
+                indexed_frames.push(full_frame(indices, palette, transparent, true));
             }
         }
     }
+    let (indexed_frames, optimized_frames) = if use_diff {
+        match build_diff_frames(&indexed_frames, global_palette.as_ref(), width, height) {
+            Some(diff) => (diff, true),
+            None => (indexed_frames, false),
+        }
+    } else {
+        (indexed_frames, false)
+    };
     let per_frame_palettes = indexed_frames.iter().filter(|f| f.local).count() as u32;
     if colors_reduced {
         warnings.push(warning(
@@ -591,7 +921,7 @@ pub fn encode_gif(
     out.push(0x00);
     for (frame_index, indexed) in indexed_frames.iter().enumerate() {
         let transparent = indexed.transparent_index.is_some();
-        let disposal = if transparent { 2u8 } else { 1u8 };
+        let disposal = indexed.disposal;
         out.extend_from_slice(&[0x21, 0xF9, 0x04]);
         let packed = (disposal << 2) | u8::from(transparent);
         out.push(packed);
@@ -601,15 +931,11 @@ pub fn encode_gif(
         out.push(0);
         // Image descriptor.
         out.push(0x2C);
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&(width as u16).to_le_bytes());
-        out.extend_from_slice(&(height as u16).to_le_bytes());
-        let palette_for_frame: &[[u8; 3]] = if indexed.local {
-            &indexed.palette
-        } else {
-            global_palette.as_ref().map(|(p, _)| p.as_slice()).unwrap_or(&[])
-        };
+        out.extend_from_slice(&indexed.left.to_le_bytes());
+        out.extend_from_slice(&indexed.top.to_le_bytes());
+        out.extend_from_slice(&indexed.width.to_le_bytes());
+        out.extend_from_slice(&indexed.height.to_le_bytes());
+        let palette_for_frame: &[[u8; 3]] = frame_palette(indexed, global_palette.as_ref());
         let frame_table_size = table_size(palette_for_frame.len());
         if indexed.local {
             let bits = ceil_log2(frame_table_size).saturating_sub(1);
@@ -634,6 +960,8 @@ pub fn encode_gif(
         global_palette: global_palette.is_some(),
         per_frame_palettes,
         colors_reduced,
+        dither: options.dither,
+        optimized_frames,
         warnings,
     })
 }
@@ -641,7 +969,8 @@ pub fn encode_gif(
 /// Minimal decoded GIF frame for verification.
 #[derive(Clone, Debug)]
 pub struct DecodedGifFrame {
-    /// Palette indices (row-major, full logical screen).
+    /// Palette indices (row-major, full logical screen; pixels outside the
+    /// frame rectangle are placeholder zeros).
     pub indices: Vec<u8>,
     /// Palette as RGB triples.
     pub palette: Vec<[u8; 3]>,
@@ -651,6 +980,14 @@ pub struct DecodedGifFrame {
     pub delay_cs: u16,
     /// Disposal method.
     pub disposal: u8,
+    /// Left offset of the frame rectangle.
+    pub left: u16,
+    /// Top offset of the frame rectangle.
+    pub top: u16,
+    /// Width of the frame rectangle.
+    pub width: u16,
+    /// Height of the frame rectangle.
+    pub height: u16,
 }
 
 /// Minimal decoded GIF structure for verification.
@@ -667,26 +1004,73 @@ pub struct DecodedGif {
 }
 
 impl DecodedGif {
-    /// Converts frame `index` indices to RGBA8 (transparent pixels alpha 0).
+    /// Returns the displayed RGBA8 frame after compositing frames `0..=index`
+    /// according to frame rectangles, transparency and disposal methods
+    /// (background restore for disposal 2 is transparent).
     pub fn frame_rgba(&self, index: usize) -> Vec<u8> {
-        let frame = &self.frames[index];
-        let mut out = vec![0u8; (self.width * self.height * 4) as usize];
-        for (pixel_index, &palette_index) in frame.indices.iter().enumerate() {
-            if frame.transparent_index == Some(palette_index) {
-                continue;
+        let target = &self.frames[index];
+        let width = self.width as usize;
+        let height = self.height as usize;
+        let mut canvas = vec![0u8; width * height * 4];
+        for (frame_index, frame) in self.frames.iter().enumerate().take(index + 1) {
+            let saved = (frame.disposal == 3).then(|| canvas.clone());
+            let left = frame.left as usize;
+            let top = frame.top as usize;
+            let frame_w = frame.width as usize;
+            let frame_h = frame.height as usize;
+            for row in 0..frame_h {
+                let y = top + row;
+                if y >= height {
+                    continue;
+                }
+                for col in 0..frame_w {
+                    let x = left + col;
+                    if x >= width {
+                        continue;
+                    }
+                    let palette_index = frame.indices[y * width + x];
+                    if frame.transparent_index == Some(palette_index) {
+                        continue;
+                    }
+                    let rgb = frame
+                        .palette
+                        .get(palette_index as usize)
+                        .copied()
+                        .unwrap_or([0, 0, 0]);
+                    let offset = (y * width + x) * 4;
+                    canvas[offset..offset + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+                }
             }
-            let rgb = frame
-                .palette
-                .get(palette_index as usize)
-                .copied()
-                .unwrap_or([0, 0, 0]);
-            let offset = pixel_index * 4;
-            out[offset] = rgb[0];
-            out[offset + 1] = rgb[1];
-            out[offset + 2] = rgb[2];
-            out[offset + 3] = 255;
+            if frame_index == index {
+                return canvas;
+            }
+            match frame.disposal {
+                2 => {
+                    for row in 0..frame_h {
+                        let y = top + row;
+                        if y >= height {
+                            continue;
+                        }
+                        for col in 0..frame_w {
+                            let x = left + col;
+                            if x >= width {
+                                continue;
+                            }
+                            let offset = (y * width + x) * 4;
+                            canvas[offset..offset + 4].copy_from_slice(&[0, 0, 0, 0]);
+                        }
+                    }
+                }
+                3 => {
+                    if let Some(saved) = saved {
+                        canvas = saved;
+                    }
+                }
+                _ => {}
+            }
         }
-        out
+        let _ = target;
+        canvas
     }
 }
 
@@ -839,6 +1223,10 @@ pub fn parse_gif(bytes: &[u8], max_pixels: usize) -> CoreResult<DecodedGif> {
                     transparent_index: pending_transparent,
                     delay_cs: pending_delay,
                     disposal: pending_disposal,
+                    left: left as u16,
+                    top: top as u16,
+                    width: fw as u16,
+                    height: fh as u16,
                 });
                 pending_delay = 0;
                 pending_transparent = None;

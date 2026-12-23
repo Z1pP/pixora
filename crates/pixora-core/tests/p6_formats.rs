@@ -5,7 +5,9 @@ mod support;
 
 use pixora_core::color::{Palette, PaletteEntry, Rgba8};
 use pixora_core::formats::compression::{adler32, crc32_ieee, crc32c, zlib_compress, zlib_decompress};
-use pixora_core::formats::gif::{encode_gif, parse_gif, GifFrameInput, GifOptions, GifPaletteMode};
+use pixora_core::formats::gif::{
+    encode_gif, parse_gif, GifDitherMode, GifFrameInput, GifOptions, GifPaletteMode,
+};
 use pixora_core::formats::palette_codecs::{
     decode_palette, encode_palette, probe_palette_format, PaletteFormat,
 };
@@ -314,17 +316,24 @@ fn png_rejects_corrupt_and_unsupported_inputs() {
         ErrorCode::FormatCorrupt
     );
 
-    // 16-bit is unsupported.
+    // 16-bit grayscale and Adam7 interlace are supported (Stage 13).
     let png = handcrafted_png(1, 1, 16, 0, &[], false, &[0, 0, 0]);
-    assert_eq!(
-        decode_png(&png, 100_000).unwrap_err().code,
-        ErrorCode::FormatUnsupported
-    );
-    // Adam7 interlace is unsupported.
+    let decoded = decode_png(&png, 100_000).unwrap();
+    assert_eq!(decoded.bit_depth, 16);
+    assert_eq!(decoded.rgba, vec![0, 0, 0, 255]);
     let png = handcrafted_png(1, 1, 8, 0, &[], true, &[0, 0]);
+    let decoded = decode_png(&png, 100_000).unwrap();
+    assert_eq!(decoded.rgba, vec![0, 0, 0, 255]);
+    // Unknown interlace method is rejected as corrupt.
+    let mut bad_interlace = handcrafted_png(1, 1, 8, 0, &[], false, &[0, 0]);
+    let ihdr = bad_interlace.windows(4).position(|w| w == b"IHDR").unwrap();
+    bad_interlace[ihdr + 16] = 2;
+    // Fix the IHDR CRC after mutating the interlace byte.
+    let crc = crc32_ieee(&bad_interlace[ihdr..ihdr + 17]);
+    bad_interlace[ihdr + 17..ihdr + 21].copy_from_slice(&crc.to_be_bytes());
     assert_eq!(
-        decode_png(&png, 100_000).unwrap_err().code,
-        ErrorCode::FormatUnsupported
+        decode_png(&bad_interlace, 100_000).unwrap_err().code,
+        ErrorCode::FormatCorrupt
     );
     // Unknown critical chunk.
     let png = handcrafted_png(1, 1, 8, 0, &[(b"ABCD", vec![1, 2, 3])], false, &[0, 0]);
@@ -1028,6 +1037,8 @@ fn gif_single_and_multiframe_exact_roundtrip() {
             loop_count: 0,
             max_colors: 256,
             palette_mode: GifPaletteMode::Auto,
+            dither: GifDitherMode::None,
+            optimize_frames: false,
         },
     )
     .unwrap();
@@ -1079,6 +1090,8 @@ fn gif_loop_delay_transparency_and_palette_modes() {
             loop_count: 3,
             max_colors: 256,
             palette_mode: GifPaletteMode::Auto,
+            dither: GifDitherMode::None,
+            optimize_frames: false,
         },
     )
     .unwrap();
@@ -1116,6 +1129,8 @@ fn gif_loop_delay_transparency_and_palette_modes() {
             loop_count: 0xFFFF,
             max_colors: 256,
             palette_mode: GifPaletteMode::Auto,
+            dither: GifDitherMode::None,
+            optimize_frames: false,
         },
     )
     .unwrap();
@@ -1145,6 +1160,8 @@ fn gif_loop_delay_transparency_and_palette_modes() {
             loop_count: 0,
             max_colors: 64,
             palette_mode: GifPaletteMode::Auto,
+            dither: GifDitherMode::None,
+            optimize_frames: false,
         },
     )
     .unwrap();
@@ -1181,6 +1198,8 @@ fn gif_loop_delay_transparency_and_palette_modes() {
             loop_count: 0,
             max_colors: 2,
             palette_mode: GifPaletteMode::Global,
+            dither: GifDitherMode::None,
+            optimize_frames: false,
         },
     )
     .unwrap();
@@ -1199,6 +1218,8 @@ fn gif_loop_delay_transparency_and_palette_modes() {
             loop_count: 0,
             max_colors: 256,
             palette_mode: GifPaletteMode::PerFrame,
+            dither: GifDitherMode::None,
+            optimize_frames: false,
         },
     )
     .unwrap();
@@ -1241,6 +1262,8 @@ fn gif_lzw_roundtrip_large_repetitive_and_noisy_frames() {
             loop_count: 0,
             max_colors: 256,
             palette_mode: GifPaletteMode::Auto,
+            dither: GifDitherMode::None,
+            optimize_frames: false,
         },
     )
     .unwrap();
@@ -1271,6 +1294,8 @@ fn gif_lzw_roundtrip_large_repetitive_and_noisy_frames() {
             loop_count: 0,
             max_colors: 256,
             palette_mode: GifPaletteMode::Global,
+            dither: GifDitherMode::None,
+            optimize_frames: false,
         },
     )
     .unwrap();
@@ -1312,6 +1337,8 @@ fn gif_validation_errors_and_parser_errors() {
                 loop_count: 0,
                 max_colors: 1,
                 palette_mode: GifPaletteMode::Auto,
+                dither: GifDitherMode::None,
+                optimize_frames: false,
             }
         )
         .unwrap_err()
