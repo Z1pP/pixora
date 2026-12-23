@@ -39,7 +39,7 @@
 
 - Нативное окно использует системный WebView (WebView2 Runtime на Windows — входит в Windows 10/11 с Edge; WKWebView на macOS; WebKitGTK на Linux), а не собственный GPU-UI (вариант C `IADR-0011` не реализовывался).
 - Linux/macOS-рантайм нативного окна локально не проверялся (Windows-прогон + CI-сборка); возможны особенности WebKitGTK/GTK в конкретных дистрибутивах.
-- `pixora-desktop-native.exe` в release на Windows — GUI-subsystem бинарь (без консольного окна при запуске из Проводника; для `--version`/`--help` из терминала нужен redirect stdout, как в `scripts/package.ps1`); иконка приложения добавлена (окно, панель задач, favicon SPA и встроенный Windows-ресурс exe); единый экземпляр — последующая полировка.
+- `pixora-desktop-native.exe` в release на Windows — GUI-subsystem бинарь (без консольного окна при запуске из Проводника; для `--version`/`--help` из терминала нужен redirect stdout, как в `scripts/package.ps1`); иконка приложения добавлена (окно, панель задач, favicon SPA и встроенный Windows-ресурс exe); единый экземпляр — реализован в Stage 12 (`SingleInstanceLock`, `--allow-multiple`, `PIXORA_DESKTOP_SINGLE_INSTANCE_DIR`).
 - Сборка `pixora-adapter-native` требует crates.io (или кэша/вендоринга) и системных GTK/WebKitGTK-пакетов на Linux; `Cargo.lock` включает внешние зависимости. Остальные крейты (`pixora-core`, `pixora-app`, `pixora-mcp`, `pixora-desktop`) по-прежнему собираются без сети.
 - Остаточные ограничения 1.0 (`P9_CORE_REPORT.md` §5) не меняются: stored DEFLATE, unsigned-бандл без ОС-инсталлятора, отсутствие автоматизированного браузерного E2E, один снимок recovery-журнала, ограничения P6/P7.
 
