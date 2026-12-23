@@ -3,6 +3,7 @@
 > **Обновление Stage 9:** ограничение stored DEFLATE закрыто — `.pixora`/PNG/ASE/preview используют реальный DEFLATE (LZ77 + fixed/dynamic Huffman), см. [`STAGE9_DEFLATE_ENCODER_REPORT.md`](STAGE9_DEFLATE_ENCODER_REPORT.md). Остальные ограничения P9 в силе.
 
 > **Обновление Stage 13:** PNG reader поддерживает 16-bit/Adam7, GIF export — дизеринг и diff-кадры (`optimize_frames`), см. [`STAGE13_FORMATS_REPORT.md`](STAGE13_FORMATS_REPORT.md). Остальные ограничения P9 в силе.
+> **Обновление Stage 14:** версия продукта приведена к `1.0.0`, добавлен автоматизированный browser smoke E2E (`p22_browser_smoke`), бандл пересобран и верифицирован (`dist/pixora-1.0.0-windows-amd64`), см. [`STAGE14_RELEASE_E2E_REPORT.md`](STAGE14_RELEASE_E2E_REPORT.md).
 
 - **Дата:** 20.12.2026
 - **Статус:** завершён (задачи P9-01…P9-08 закрыты; остаточные отклонения зафиксированы в §5)

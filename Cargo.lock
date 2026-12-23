@@ -1512,7 +1512,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pixora-adapter-native"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "pixora-app",
  "pixora-desktop",
@@ -1522,7 +1522,7 @@ dependencies = [
 
 [[package]]
 name = "pixora-app"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "pixora-core",
  "pixora-testkit",
@@ -1530,15 +1530,15 @@ dependencies = [
 
 [[package]]
 name = "pixora-archtests"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "pixora-core"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "pixora-desktop"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "pixora-app",
  "pixora-observability",
@@ -1548,7 +1548,7 @@ dependencies = [
 
 [[package]]
 name = "pixora-mcp"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "pixora-app",
  "pixora-observability",
@@ -1558,18 +1558,18 @@ dependencies = [
 
 [[package]]
 name = "pixora-observability"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "pixora-core",
 ]
 
 [[package]]
 name = "pixora-platform"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "pixora-testkit"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "pixora-core",
 ]

@@ -29,6 +29,11 @@ cp Documentation/Implementation/P10_PLAN.md "$BUNDLE/"
 cp Documentation/Implementation/adr/IADR-0011-p10-desktop-app-window.md "$BUNDLE/"
 cp Documentation/Implementation/adr/IADR-0012-p10-native-window-adapter.md "$BUNDLE/"
 cp Documentation/Implementation/PRODUCT_READINESS_ASSESSMENT.md "$BUNDLE/"
+cp Documentation/Implementation/STAGE12_RELEASE_READINESS_REPORT.md "$BUNDLE/"
+cp Documentation/Implementation/STAGE13_FORMATS_REPORT.md "$BUNDLE/"
+cp Documentation/Implementation/STAGE13_FORMATS_SPEC.md "$BUNDLE/"
+cp Documentation/Implementation/STAGE14_RELEASE_E2E_REPORT.md "$BUNDLE/"
+cp Documentation/Implementation/STAGE14_RELEASE_E2E_SPEC.md "$BUNDLE/"
 "$BUNDLE/pixora-desktop" --version
 "$BUNDLE/pixora-desktop-native" --version
 "$BUNDLE/pixora-mcp" --version

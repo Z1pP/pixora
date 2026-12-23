@@ -208,7 +208,7 @@ fn stdio_vertical_slice_roundtrip_and_stderr_logs() {
     let result = response_result(&discover);
     assert_eq!(s(result, "protocolVersions.0"), "2026-07-28");
     assert_eq!(s(result, "serverInfo.name"), "pixora-mcp");
-    assert_eq!(s(result, "serverInfo.version"), "0.1.0");
+    assert_eq!(s(result, "serverInfo.version"), env!("CARGO_PKG_VERSION"));
     assert!(b(result, "capabilities.tools.listChanged"));
     assert!(b(result, "capabilities.resources.subscribe"));
     assert!(b(result, "capabilities.resources.listChanged"));
@@ -633,7 +633,8 @@ fn stdio_cli_contract_and_read_only_process() {
 
     let version = run_cli(&["--version"]);
     assert_eq!(version.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&version.stdout).contains("pixora-mcp 0.1.0"));
+    let expected_version = format!("pixora-mcp {}", env!("CARGO_PKG_VERSION"));
+    assert!(String::from_utf8_lossy(&version.stdout).contains(expected_version.as_str()));
     let help = run_cli(&["--help"]);
     assert_eq!(help.status.code(), Some(0));
     let help_text = String::from_utf8_lossy(&help.stdout);

@@ -1381,7 +1381,7 @@ mod tests {
             ("protocol", ATTACH_PROTOCOL.into()),
             ("instance_id", "mock-desktop-1".into()),
             ("app", "pixora-desktop".into()),
-            ("version", "0.1.0".into()),
+            ("version", env!("CARGO_PKG_VERSION").into()),
             ("pid", 4242.into()),
             ("addr", server.addr.clone().into()),
             ("token", server.token.clone().into()),
