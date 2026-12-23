@@ -6,13 +6,14 @@
 //! The test skips cleanly when no Chromium browser is installed (or
 //! `PIXORA_DESKTOP_BROWSER` points to an invalid path).
 
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -332,6 +333,32 @@ impl Drop for BrowserSession {
     }
 }
 
+const BROWSER_LAUNCH_TIMEOUT: Duration = Duration::from_secs(45);
+const BROWSER_LAUNCH_ATTEMPTS: usize = 2;
+
+fn devtools_url_from_active_port(profile_dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(profile_dir.join("DevToolsActivePort")).ok()?;
+    let mut lines = text.lines();
+    let port = lines.next()?.trim().parse::<u16>().ok()?;
+    if port == 0 {
+        return None;
+    }
+    let path = lines
+        .next()
+        .map(str::trim)
+        .filter(|path| path.starts_with('/'))
+        .unwrap_or("/");
+    Some(format!("ws://127.0.0.1:{port}{path}"))
+}
+
+fn recent_stderr(tail: &Arc<Mutex<VecDeque<String>>>) -> String {
+    match tail.lock() {
+        Ok(lines) if lines.is_empty() => "<no stderr output>".to_string(),
+        Ok(lines) => lines.iter().cloned().collect::<Vec<_>>().join(" | "),
+        Err(_) => "<stderr lock poisoned>".to_string(),
+    }
+}
+
 fn spawn_browser(browser: &Path, profile_dir: &Path) -> Result<(Child, String), String> {
     let mut command = Command::new(browser);
     command.args([
@@ -344,6 +371,10 @@ fn spawn_browser(browser: &Path, profile_dir: &Path) -> Result<(Child, String), 
         "--disable-extensions",
         "--disable-background-networking",
         "--disable-sync",
+        "--disable-crash-reporter",
+        "--disable-breakpad",
+        "--password-store=basic",
+        "--use-mock-keychain",
         "--metrics-recording-only",
         "--mute-audio",
         "--hide-scrollbars",
@@ -370,20 +401,60 @@ fn spawn_browser(browser: &Path, profile_dir: &Path) -> Result<(Child, String), 
         .take()
         .ok_or_else(|| "browser stderr was not piped".to_string())?;
     let (tx, rx) = mpsc::channel();
+    let stderr_tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+    let tail_for_reader = Arc::clone(&stderr_tail);
     thread::spawn(move || {
         let reader = BufReader::new(stderr);
         for line in reader.lines().map_while(Result::ok) {
+            if let Ok(mut tail) = tail_for_reader.lock() {
+                if tail.len() >= 20 {
+                    tail.pop_front();
+                }
+                tail.push_back(line.clone());
+            }
             if let Some(rest) = line.split_once("DevTools listening on ") {
                 let _ = tx.send(rest.1.to_string());
             }
         }
     });
-    let ws_url = rx.recv_timeout(Duration::from_secs(30)).map_err(|_| {
-        let _ = child.kill();
-        let _ = child.wait();
-        "browser did not report a DevTools endpoint within 30s".to_string()
-    })?;
-    Ok((child, ws_url))
+    let deadline = Instant::now() + BROWSER_LAUNCH_TIMEOUT;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(url) => return Ok((child, url)),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => thread::sleep(Duration::from_millis(100)),
+        }
+        if let Some(url) = devtools_url_from_active_port(profile_dir) {
+            return Ok((child, url));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                thread::sleep(Duration::from_millis(100));
+                return Err(format!(
+                    "browser exited before reporting a DevTools endpoint (status {status}); stderr: {}",
+                    recent_stderr(&stderr_tail)
+                ));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "cannot poll browser process: {error}; stderr: {}",
+                    recent_stderr(&stderr_tail)
+                ));
+            }
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "browser did not report a DevTools endpoint within {}s; stderr: {}",
+                BROWSER_LAUNCH_TIMEOUT.as_secs(),
+                recent_stderr(&stderr_tail)
+            ));
+        }
+    }
 }
 
 fn wait_for_eval(
@@ -443,12 +514,31 @@ fn browser_smoke_e2e_loads_spa_draws_saves_and_exports() {
 
     let profile_dir = ws_state.path("browser-profile");
     std::fs::create_dir_all(&profile_dir).expect("browser profile dir");
-    let (child, browser_ws) = match spawn_browser(&browser, &profile_dir) {
-        Ok(spawned) => spawned,
-        Err(error) => {
+    let mut launch_errors = Vec::new();
+    let mut launched = None;
+    for attempt in 1..=BROWSER_LAUNCH_ATTEMPTS {
+        let attempt_dir = profile_dir.join(format!("attempt-{attempt}"));
+        std::fs::create_dir_all(&attempt_dir).expect("browser profile attempt dir");
+        match spawn_browser(&browser, &attempt_dir) {
+            Ok(spawned) => {
+                launched = Some(spawned);
+                break;
+            }
+            Err(error) => {
+                eprintln!("browser smoke E2E launch attempt {attempt} failed: {error}");
+                launch_errors.push(format!("attempt {attempt}: {error}"));
+            }
+        }
+    }
+    let (child, browser_ws) = match launched {
+        Some(spawned) => spawned,
+        None => {
             stop.store(true, Ordering::SeqCst);
             let _ = server_thread.join();
-            panic!("browser smoke E2E failed to launch browser: {error}");
+            panic!(
+                "browser smoke E2E failed to launch browser: {}",
+                launch_errors.join("; ")
+            );
         }
     };
     let session = BrowserSession {
