@@ -36,6 +36,7 @@
 | Отчёт Stage 11 Desktop Canvas View Phase B (canvas_raw/canvas без `Mutex<DesktopApp>` на время композиции, latest-wins) | [`STAGE11_CANVAS_PHASE_B_REPORT.md`](Documentation/Implementation/STAGE11_CANVAS_PHASE_B_REPORT.md) |
 | Отчёт Stage 12 Release readiness (single-instance native, обновление упаковки) и оценка готовности продукта | [`STAGE12_RELEASE_READINESS_REPORT.md`](Documentation/Implementation/STAGE12_RELEASE_READINESS_REPORT.md), [`PRODUCT_READINESS_ASSESSMENT.md`](Documentation/Implementation/PRODUCT_READINESS_ASSESSMENT.md) |
 | Отчёт Stage 13 Форматы: PNG 16-bit/Adam7 reader и GIF dither/diff-кадры | [`STAGE13_FORMATS_REPORT.md`](Documentation/Implementation/STAGE13_FORMATS_REPORT.md) |
+| Отчёт Stage 14 Release readiness: версия 1.0.0, browser smoke E2E, верификация бандла | [`STAGE14_RELEASE_E2E_REPORT.md`](Documentation/Implementation/STAGE14_RELEASE_E2E_REPORT.md) |
 | ADR выбора стека | [`IADR-0001`](Documentation/Implementation/adr/IADR-0001-rust-workspace-and-toolchain.md) |
 | Решения P1 (модель, Pixel Engine, цвет, `ModelIr`) | [`IADR-0002`](Documentation/Implementation/adr/IADR-0002-p1-core-model-decisions.md) |
 | Решения P2 (история/транзакции, рендер, onion, кэш) | [`IADR-0003`](Documentation/Implementation/adr/IADR-0003-p2-history-and-render-decisions.md) |
@@ -129,6 +130,7 @@ crates/
     tests/p9_attached_rpc.rs   # P9: приватный discovery/токены/principal/shared state/cleanup + capability-профили без эскалации scopes + audit action/запрет чтения аудита (3)
     tests/p9_recovery_ui.rs    # P9: Desktop recovery UI restore/discard/render (1)
     tests/p10_app_window.rs    # P10: CLI --app-window — help/валидация, fallback без браузера, запуск с явным браузером (3)
+    tests/p22_browser_smoke.rs # Stage 14: dependency-free CDP/WebSocket browser smoke E2E (SPA, рисование, save, export PNG)
     tests/p13_rpc_reliability.rs # Stage 3: pipelining/параллельные запросы, лимиты соединений и in-flight, queue deadline, idle/slow/malformed/oversized, stress/fault injection, graceful shutdown (6)
     tests/goldens/             # p8_canvas_scene.png, p8_canvas_overlays.png, p8_canvas_ai_staged.png
   pixora-adapter-native/       # P10: нативное окно ОС (bin `pixora-desktop-native`): wry + tao поверх pixora-desktop, #![forbid(unsafe_code)]
@@ -196,7 +198,7 @@ HTTP-клиент должен отправлять `Host`/`Origin` loopback, `C
 ```powershell
 cargo run -p pixora-adapter-native -- --workspace .\workspace --port 0
 # или готовый бинарь из бандла:
-.\dist\pixora-0.1.0-windows-amd64\pixora-desktop-native.exe --workspace .\workspace --port 0
+.\dist\pixora-1.0.0-windows-amd64\pixora-desktop-native.exe --workspace .\workspace --port 0
 ```
 
 Окно открывает ту же встроенную SPA; в фоновом потоке работает loopback-сервер (`127.0.0.1`/`[::1]`), attached AppHost RPC и crash-recovery journal; в stdout печатаются URL с `#token=...`, строка `Pixora Desktop MCP attach: pixora-mcp --attach <instance_id>` и `Pixora Desktop native window: Pixora Desktop`. Закрытие окна останавливает сервер и удаляет discovery-файл attached RPC; если есть несохранённые документы, перед закрытием показывается подтверждение со списком таких вкладок («Отмена» / «Закрыть без сохранения»). Release-бинарь на Windows собран как GUI-subsystem (без консольного окна). Флаги: `--workspace <dir>`, `--bind`, `--port`, `--token`, `--no-mcp-attach`, `--recovery-dir <dir>`; см. [`IADR-0012`](Documentation/Implementation/adr/IADR-0012-p10-native-window-adapter.md).
@@ -507,6 +509,13 @@ cargo test -p pixora-desktop --all-targets --locked
 - **Тесты:** 2 unit-теста `single_instance` (блокировка/повторный захват после drop, stale-safe, `write_pid`, независимые имена) + расширенный CLI-тест `pixora-adapter-native` (`--allow-multiple`).
 - **Проверки:** `scripts/check.ps1` — **All checks passed**; `cargo test --workspace --all-targets --locked` — **542 passed, 0 failed, 10 ignored** (86 сьютов); archtests **12/12**; отчёт — [`STAGE12_RELEASE_READINESS_REPORT.md`](Documentation/Implementation/STAGE12_RELEASE_READINESS_REPORT.md).
 
+### Release readiness: версия 1.0.0, browser smoke E2E, бандл (Stage 14)
+
+- **Версия 1.0.0:** `[workspace.package] version = "1.0.0"`, `Cargo.lock` синхронизирован; MCP-тесты и mock discovery используют `env!("CARGO_PKG_VERSION")`; release-бинари и бандл — `pixora-1.0.0-<os>-<arch>`.
+- **Автоматизированный browser smoke E2E:** `pixora-desktop/tests/p22_browser_smoke.rs` запускает установленный Edge/Chrome/Chromium в headless-режиме против реального loopback `WebServer`, подключается по Chrome DevTools Protocol через собственный минимальный WebSocket-клиент (только `std`), создаёт документ 32×32 через реальный SPA-диалог, рисует `filled_rectangle` через UI-инструменты и проверяет красные пиксели в canvas 2D, сохраняет `.pixora` и экспортирует PNG через `fetch` с токеном; проверяет сигнатуру `PIXORA\r\n` и декодирует PNG (32×32, красные углы). Без браузера тест корректно пропускается.
+- **Бандл:** `scripts/package.ps1`/`package.sh` дополнены отчётами Stage 12/13/14; локально пересобран и проверен `dist/pixora-1.0.0-windows-amd64/` (19 файлов, `SHA256SUMS.txt` сверен, версии бинарей `1.0.0`, release HTTP smoke `/api/state` → HTTP 200 `ok:true`). `dist/` в `.gitignore` и не коммитится.
+- **Проверки:** `scripts/check.ps1` — **All checks passed**; `cargo test --workspace --all-targets --locked` — **549 passed, 0 failed, 10 ignored** (89 сьютов); archtests **12/12**; отчёт — [`STAGE14_RELEASE_E2E_REPORT.md`](Documentation/Implementation/STAGE14_RELEASE_E2E_REPORT.md).
+
 ### Форматы: PNG 16-bit/Adam7 reader + GIF dither/diff (Stage 13)
 
 - **PNG reader:** поддержаны 16-битные PNG (color types 0/2/4/6; конвертация сэмплов в 8 бит с округлением, `tRNS` по исходной 16-битной глубине) и Adam7 interlace для всех color types/глубин (1/2/4/8/16), включая 4-bit indexed/gray; unfilter по проходам с корректным `bpp`, суммарный лимит `max_uncompressed`, неизвестный interlace → `FORMAT_CORRUPT`. Writer остаётся 8-бит non-interlaced filter 0.
@@ -520,6 +529,7 @@ cargo test -p pixora-desktop --all-targets --locked
 
 - **P10:** нативное окно использует системный WebView (WebView2 Runtime на Windows — входит в Windows 10/11 с Edge; WKWebView на macOS; WebKitGTK на Linux), а не собственный GPU-UI (вариант C `IADR-0011` не реализовывался); Linux/macOS-рантайм нативного окна локально не проверялся (Windows-прогон + CI-сборка); release-бинарь `pixora-desktop-native.exe` на Windows собран как GUI-subsystem (без консольного окна при запуске из Проводника), с иконкой приложения, favicon и Save As с выбором пути; единый экземпляр — реализован в Stage 12 (`SingleInstanceLock`, `--allow-multiple`, `PIXORA_DESKTOP_SINGLE_INSTANCE_DIR`); сборка `pixora-adapter-native` требует crates.io (или кэша/вендоринга) и GTK/WebKitGTK-пакетов на Linux; `--app-window` требует установленный Chromium. См. [`IADR-0012`](Documentation/Implementation/adr/IADR-0012-p10-native-window-adapter.md) §3.
 - **AI Context hardening (Stage 7):** ручные бенчмарки измеряются в debug-профиле без CI-порогов; автоматизированный GUI E2E Desktop+браузер отсутствует (покрыты MCP stdio-бинарь, HTTP handler, attached RPC host и app two-phase, GUI-сценарий остаётся ручным из P9); live-уведомления `context_seq` без commit, фоновый UI-preview (Stage 4 §10.3) и post-1.0 кодеки остаются будущими направлениями.
+- **Release readiness (Stage 14):** browser smoke требует установленный Chromium (Edge/Chrome/Chromium); без него тест пропускается. Системный WebView нативного окна (WebView2/WKWebView/WebKitGTK) в CI не запускается; native runtime вручную проверен только на Windows. `dist/` не коммитится — бандл нужно пересобирать на релизной машине/CI; подпись и ОС-инсталляторы остаются внешним пайплайном. CDP-клиент в тесте минимальный (loopback smoke, не общего назначения).
 - **Форматы (Stage 13):** 16-битные PNG конвертируются в 8-бит (младшие 8 бит теряются, `PngDecoded.bit_depth` сохраняет 16); PNG writer не пишет 16-bit/Adam7; GIF `optimize_frames` по умолчанию выключен и отключается для всей анимации при переходах «непрозрачный → прозрачный»; импорт GIF отсутствует; дизеринг не адаптивен к палитре (фиксированные веса/сила); UI-контролы Dither/Optimize frames без браузерного E2E.
 - **Release readiness (Stage 12):** single-instance native не фокусирует уже открытое окно (второй процесс завершается); lock общий на пользователя, не на workspace (для параллельных workspace — `--allow-multiple` или отдельный `PIXORA_DESKTOP_SINGLE_INSTANCE_DIR`); предсобранный `dist/` от 20.12.2026 устарел относительно Stages 4–12 и требует пересборки; оценка готовности внутренняя, без внешних UX-исследований; GA-блокеры — в `PRODUCT_READINESS_ASSESSMENT.md` §4.
 - **Desktop Canvas View (Stage 11):** отмена вытесненного рендера кооперативная между фазами (начавшийся `compose_viewport`/PNG доходит до конца, результат отбрасывается; прерывания внутри композитора нет); `get_render_tiles` и `TileCache` остаются в Phase A под lock; вытесненный `canvas_raw` — JSON-envelope `superseded` (SPA возвращает `null`, сторонние клиенты проверяют `Content-Type`); автотестов реального браузера нет.

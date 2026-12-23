@@ -53,6 +53,11 @@ try {
     Copy-Item (Join-Path $root "Documentation\Implementation\adr\IADR-0011-p10-desktop-app-window.md") $bundle
     Copy-Item (Join-Path $root "Documentation\Implementation\adr\IADR-0012-p10-native-window-adapter.md") $bundle
     Copy-Item (Join-Path $root "Documentation\Implementation\PRODUCT_READINESS_ASSESSMENT.md") $bundle
+    Copy-Item (Join-Path $root "Documentation\Implementation\STAGE12_RELEASE_READINESS_REPORT.md") $bundle
+    Copy-Item (Join-Path $root "Documentation\Implementation\STAGE13_FORMATS_REPORT.md") $bundle
+    Copy-Item (Join-Path $root "Documentation\Implementation\STAGE13_FORMATS_SPEC.md") $bundle
+    Copy-Item (Join-Path $root "Documentation\Implementation\STAGE14_RELEASE_E2E_REPORT.md") $bundle
+    Copy-Item (Join-Path $root "Documentation\Implementation\STAGE14_RELEASE_E2E_SPEC.md") $bundle
 
     # Smoke-check the packaged binaries.
     $dv = (& (Join-Path $bundle "pixora-desktop$ext") --version)
