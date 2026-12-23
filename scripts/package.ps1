@@ -9,7 +9,7 @@ $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
     if (-not $SkipBuild) {
-        Write-Host "==> cargo build --release --locked -p pixora-desktop -p pixora-desktop-native -p pixora-mcp"
+        Write-Host "==> cargo build --release --locked -p pixora-desktop -p pixora-adapter-native -p pixora-mcp"
         cargo build --release --locked -p pixora-desktop -p pixora-adapter-native -p pixora-mcp
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
