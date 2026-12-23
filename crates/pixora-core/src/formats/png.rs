@@ -1,9 +1,9 @@
 //! Dependency-free PNG encoder/decoder (CRC32 IEEE, zlib/DEFLATE via
 //! `formats::compression`).
 //!
-//! Reader: color types 0/2/3/4/6, bit depth 8 (plus 1/2/4-bit grayscale and
-//! indexed), tRNS, CRC/bounds/limit checks; 16-bit and Adam7 interlace are
-//! rejected with `FORMAT_UNSUPPORTED`.
+//! Reader: color types 0/2/3/4/6, bit depths 1/2/4/8/16 (16-bit samples are
+//! converted to 8-bit with rounding), tRNS, Adam7 interlace, CRC/bounds/limit
+//! checks.
 //!
 //! Writer: RGBA8 (type 6), RGB8 (type 2), Indexed8 (type 3 + PLTE/tRNS) and
 //! Grayscale/GrayAlpha (types 0/4), filter type 0, deterministic DEFLATE
@@ -40,11 +40,11 @@ pub struct PngDecoded {
     pub height: u32,
     /// PNG color type (0/2/3/4/6).
     pub color_type: u8,
-    /// PNG bit depth (1/2/4/8).
+    /// PNG bit depth (1/2/4/8/16).
     pub bit_depth: u8,
     /// Straight RGBA8 pixels (row-major).
     pub rgba: Vec<u8>,
-    /// Grayscale samples and alpha samples (for color types 0/4).
+    /// Grayscale samples and alpha samples converted to 8-bit (for color types 0/4).
     pub gray: Option<(Vec<u8>, Vec<u8>)>,
     /// Indexed payload (for color type 3).
     pub indexed: Option<PngIndexedData>,
@@ -100,7 +100,76 @@ fn read_be_u32(bytes: &[u8], offset: usize) -> Result<u32, CoreError> {
     Ok(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PngPass {
+    x0: u32,
+    y0: u32,
+    dx: u32,
+    dy: u32,
+    width: u32,
+    height: u32,
+}
+
+fn png_passes(width: u32, height: u32, interlace: u8) -> CoreResult<Vec<PngPass>> {
+    match interlace {
+        0 => Ok(vec![PngPass {
+            x0: 0,
+            y0: 0,
+            dx: 1,
+            dy: 1,
+            width,
+            height,
+        }]),
+        1 => {
+            const ADAM7: [(u32, u32, u32, u32); 7] = [
+                (0, 0, 8, 8),
+                (4, 0, 8, 8),
+                (0, 4, 4, 8),
+                (2, 0, 4, 4),
+                (0, 2, 2, 4),
+                (1, 0, 2, 2),
+                (0, 1, 1, 2),
+            ];
+            Ok(ADAM7
+                .iter()
+                .filter_map(|&(x0, y0, dx, dy)| {
+                    let pass_w = if width <= x0 { 0 } else { (width - x0).div_ceil(dx) };
+                    let pass_h = if height <= y0 {
+                        0
+                    } else {
+                        (height - y0).div_ceil(dy)
+                    };
+                    (pass_w > 0 && pass_h > 0).then_some(PngPass {
+                        x0,
+                        y0,
+                        dx,
+                        dy,
+                        width: pass_w,
+                        height: pass_h,
+                    })
+                })
+                .collect())
+        }
+        other => Err(corrupt(format!("invalid PNG interlace method {other}"))),
+    }
+}
+
+fn png_sample_to_u8(raw: u16, bit_depth: u8) -> u8 {
+    match bit_depth {
+        8 => raw as u8,
+        16 => ((u32::from(raw) * 255 + 32_767) / 65_535) as u8,
+        depth => {
+            let max = (1u32 << depth) - 1;
+            ((u32::from(raw) * 255) / max) as u8
+        }
+    }
+}
+
 /// Decodes a PNG file with an explicit decompressed-data limit (bytes).
+///
+/// Supports color types 0/2/3/4/6, bit depths 1/2/4/8/16 (16-bit samples are
+/// converted to 8-bit RGBA with rounding; tRNS comparisons use the original
+/// sample depth), tRNS and Adam7 interlacing.
 pub fn decode_png(bytes: &[u8], max_uncompressed: u64) -> CoreResult<PngDecoded> {
     if bytes.len() < 8 || bytes[..8] != PNG_SIGNATURE {
         return Err(corrupt("bad PNG signature"));
@@ -197,12 +266,7 @@ pub fn decode_png(bytes: &[u8], max_uncompressed: u64) -> CoreResult<PngDecoded>
     if compression != 0 || filter != 0 {
         return Err(corrupt("unsupported PNG compression/filter method"));
     }
-    if interlace != 0 {
-        return Err(unsupported("Adam7 interlace is not supported in v1.0"));
-    }
-    if bit_depth == 16 {
-        return Err(unsupported("16-bit PNG is not supported in v1.0"));
-    }
+    let passes = png_passes(width, height, interlace)?;
     let channels = match color_type {
         0 => 1u64,
         2 => 3,
@@ -212,9 +276,9 @@ pub fn decode_png(bytes: &[u8], max_uncompressed: u64) -> CoreResult<PngDecoded>
         other => return Err(corrupt(format!("invalid PNG color type {other}"))),
     };
     let depth_ok = match color_type {
-        0 => matches!(bit_depth, 1 | 2 | 4 | 8),
+        0 => matches!(bit_depth, 1 | 2 | 4 | 8 | 16),
         3 => matches!(bit_depth, 1 | 2 | 4 | 8),
-        2 | 4 | 6 => bit_depth == 8,
+        2 | 4 | 6 => matches!(bit_depth, 8 | 16),
         _ => false,
     };
     if !depth_ok {
@@ -225,180 +289,200 @@ pub fn decode_png(bytes: &[u8], max_uncompressed: u64) -> CoreResult<PngDecoded>
     if color_type == 3 && palette.is_none() {
         return Err(corrupt("indexed PNG without PLTE"));
     }
-    let row_bits = u64::from(width) * u64::from(bit_depth) * channels;
-    let row_bytes = row_bits.div_ceil(8) as usize;
-    let expected_raw = (row_bytes + 1)
-        .checked_mul(height as usize)
-        .ok_or_else(|| corrupt("PNG dimensions overflow"))?;
-    if expected_raw as u64 > max_uncompressed {
+    let mut expected_raw = 0u64;
+    for pass in &passes {
+        let row_bits = u64::from(pass.width) * u64::from(bit_depth) * channels;
+        let row_bytes = row_bits.div_ceil(8);
+        let pass_bytes = (row_bytes + 1)
+            .checked_mul(u64::from(pass.height))
+            .ok_or_else(|| corrupt("PNG dimensions overflow"))?;
+        expected_raw = expected_raw
+            .checked_add(pass_bytes)
+            .ok_or_else(|| corrupt("PNG dimensions overflow"))?;
+    }
+    if expected_raw > max_uncompressed {
         return Err(CoreError::new(
             ErrorCode::LimitExceeded,
             format!("PNG decompressed size {expected_raw} exceeds limit {max_uncompressed}"),
         )
         .with_details(crate::util::JsonValue::object([
             ("limit", max_uncompressed.into()),
-            ("actual", (expected_raw as u64).into()),
+            ("actual", expected_raw.into()),
         ])));
     }
-    let raw = zlib_decompress(&idat, max_uncompressed as usize)?;
-    if raw.len() != expected_raw {
+    let limit = usize::try_from(max_uncompressed).unwrap_or(usize::MAX);
+    let raw = zlib_decompress(&idat, limit)?;
+    if raw.len() as u64 != expected_raw {
         return Err(corrupt(format!(
             "decompressed IDAT size {} does not match expected {expected_raw}",
             raw.len()
         )));
     }
-    let bpp = ((channels * u64::from(bit_depth)).div_ceil(8)).max(1) as usize;
-    let mut pixels = vec![0u8; row_bytes * height as usize];
-    for y in 0..height as usize {
-        let row_start = y * (row_bytes + 1);
-        let filter_type = raw[row_start];
-        let src = &raw[row_start + 1..row_start + 1 + row_bytes];
-        let dst_start = y * row_bytes;
-        for x in 0..row_bytes {
-            let prev_row_byte = if y > 0 {
-                pixels[dst_start - row_bytes + x]
-            } else {
-                0
-            };
-            let left = if x >= bpp { pixels[dst_start + x - bpp] } else { 0 };
-            let up_left = if y > 0 && x >= bpp {
-                pixels[dst_start - row_bytes + x - bpp]
-            } else {
-                0
-            };
-            let value = src[x];
-            let recon = match filter_type {
-                0 => value,
-                1 => value.wrapping_add(left),
-                2 => value.wrapping_add(prev_row_byte),
-                3 => value.wrapping_add(((u16::from(left) + u16::from(prev_row_byte)) / 2) as u8),
-                4 => value.wrapping_add(paeth(left, prev_row_byte, up_left)),
-                other => return Err(corrupt(format!("invalid PNG filter type {other}"))),
-            };
-            pixels[dst_start + x] = recon;
-        }
-    }
+    let bpp = usize::try_from(((channels * u64::from(bit_depth)).div_ceil(8)).max(1)).unwrap_or(usize::MAX);
     let pixel_count = width as usize * height as usize;
-    let max_sample = ((1u16 << bit_depth) - 1) as u8;
-    let scale = |sample: u8| -> u8 {
-        if bit_depth == 8 {
-            sample
-        } else {
-            ((u16::from(sample) * 255) / u16::from(max_sample)) as u8
+    let trns_gray = trns
+        .as_ref()
+        .filter(|t| t.len() == 2)
+        .map(|t| u16::from_be_bytes([t[0], t[1]]));
+    let trns_rgb = trns.as_ref().filter(|t| t.len() == 6).map(|t| {
+        [
+            u16::from_be_bytes([t[0], t[1]]),
+            u16::from_be_bytes([t[2], t[3]]),
+            u16::from_be_bytes([t[4], t[5]]),
+        ]
+    });
+    let mut palette_entries: Vec<Rgba8> = Vec::new();
+    let mut transparent_index: Option<u8> = None;
+    if color_type == 3 {
+        let plte = palette.as_ref().expect("PLTE checked");
+        for (index, rgb) in plte.iter().enumerate() {
+            let alpha = trns.as_ref().and_then(|t| t.get(index).copied()).unwrap_or(255);
+            palette_entries.push(Rgba8::new(rgb[0], rgb[1], rgb[2], alpha));
         }
-    };
-    let sample_at = |row: &[u8], index: usize| -> u8 {
-        match bit_depth {
-            8 => row[index],
-            depth => {
-                let bits_per = usize::from(depth);
-                let bit_pos = index * bits_per;
-                let byte = row[bit_pos / 8];
-                let shift = 8 - bits_per - (bit_pos % 8);
-                (byte >> shift) & max_sample
-            }
+        let alpha_zero: Vec<usize> = palette_entries
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.a == 0)
+            .map(|(i, _)| i)
+            .collect();
+        if alpha_zero.len() == 1 {
+            transparent_index = Some(alpha_zero[0] as u8);
         }
-    };
-    let mut rgba = Vec::with_capacity(pixel_count * 4);
-    let mut gray_data: Option<(Vec<u8>, Vec<u8>)> = None;
-    let mut indexed_data: Option<PngIndexedData> = None;
-    match color_type {
-        0 => {
-            let trns_gray = trns
-                .as_ref()
-                .filter(|t| t.len() == 2)
-                .map(|t| u16::from_be_bytes([t[0], t[1]]) as u8);
-            let mut values = Vec::with_capacity(pixel_count);
-            let mut alphas = Vec::with_capacity(pixel_count);
-            for y in 0..height as usize {
-                let row = &pixels[y * row_bytes..(y + 1) * row_bytes];
-                for x in 0..width as usize {
-                    let raw_sample = sample_at(row, x);
-                    let v = scale(raw_sample);
-                    let a = if trns_gray == Some(raw_sample) { 0 } else { 255 };
-                    values.push(v);
-                    alphas.push(a);
-                    rgba.extend_from_slice(&[v, v, v, a]);
-                }
-            }
-            gray_data = Some((values, alphas));
-        }
-        2 => {
-            let trns_rgb = trns.as_ref().filter(|t| t.len() == 6).map(|t| {
-                [
-                    u16::from_be_bytes([t[0], t[1]]) as u8,
-                    u16::from_be_bytes([t[2], t[3]]) as u8,
-                    u16::from_be_bytes([t[4], t[5]]) as u8,
-                ]
-            });
-            for y in 0..height as usize {
-                let row = &pixels[y * row_bytes..(y + 1) * row_bytes];
-                for x in 0..width as usize {
-                    let r = row[x * 3];
-                    let g = row[x * 3 + 1];
-                    let b = row[x * 3 + 2];
-                    let a = if trns_rgb == Some([r, g, b]) { 0 } else { 255 };
-                    rgba.extend_from_slice(&[r, g, b, a]);
-                }
-            }
-        }
-        3 => {
-            let plte = palette.as_ref().expect("PLTE checked");
-            let mut entries = Vec::with_capacity(plte.len());
-            for (index, rgb) in plte.iter().enumerate() {
-                let alpha = trns.as_ref().and_then(|t| t.get(index).copied()).unwrap_or(255);
-                entries.push(Rgba8::new(rgb[0], rgb[1], rgb[2], alpha));
-            }
-            let alpha_zero: Vec<usize> = entries
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| c.a == 0)
-                .map(|(i, _)| i)
-                .collect();
-            let transparent_index = if alpha_zero.len() == 1 {
-                Some(alpha_zero[0] as u8)
-            } else {
-                None
-            };
-            let mut indices = Vec::with_capacity(pixel_count);
-            for y in 0..height as usize {
-                let row = &pixels[y * row_bytes..(y + 1) * row_bytes];
-                for x in 0..width as usize {
-                    let idx = sample_at(row, x);
-                    indices.push(idx);
-                    let color = entries
-                        .get(usize::from(idx))
-                        .copied()
-                        .ok_or_else(|| corrupt("palette index out of range"))?;
-                    rgba.extend_from_slice(&[color.r, color.g, color.b, color.a]);
-                }
-            }
-            indexed_data = Some(PngIndexedData {
-                indices,
-                palette: entries,
-                transparent_index,
-            });
-        }
-        4 => {
-            let mut values = Vec::with_capacity(pixel_count);
-            let mut alphas = Vec::with_capacity(pixel_count);
-            for y in 0..height as usize {
-                let row = &pixels[y * row_bytes..(y + 1) * row_bytes];
-                for x in 0..width as usize {
-                    let v = row[x * 2];
-                    let a = row[x * 2 + 1];
-                    values.push(v);
-                    alphas.push(a);
-                    rgba.extend_from_slice(&[v, v, v, a]);
-                }
-            }
-            gray_data = Some((values, alphas));
-        }
-        6 => {
-            rgba = pixels;
-        }
-        _ => unreachable!(),
     }
+    let mut rgba = vec![0u8; pixel_count * 4];
+    let mut gray_values = matches!(color_type, 0 | 4).then(|| vec![0u8; pixel_count]);
+    let mut gray_alphas = matches!(color_type, 0 | 4).then(|| vec![0u8; pixel_count]);
+    let mut indexed_indices = (color_type == 3).then(|| vec![0u8; pixel_count]);
+    let channels_usize = channels as usize;
+    let read_sample = |row: &[u8], col: usize, channel: usize| -> u16 {
+        let sample_index = col * channels_usize + channel;
+        match bit_depth {
+            8 => u16::from(row[sample_index]),
+            16 => {
+                let offset = sample_index * 2;
+                u16::from_be_bytes([row[offset], row[offset + 1]])
+            }
+            depth => {
+                let bits = usize::from(depth);
+                let bit_pos = sample_index * bits;
+                let byte = row[bit_pos / 8];
+                let shift = 8 - bits - (bit_pos % 8);
+                let mask = ((1u16 << bits) - 1) as u8;
+                u16::from((byte >> shift) & mask)
+            }
+        }
+    };
+    let mut cursor = 0usize;
+    for pass in &passes {
+        let row_bits = u64::from(pass.width) * u64::from(bit_depth) * channels;
+        let row_bytes = row_bits.div_ceil(8) as usize;
+        let pass_height = pass.height as usize;
+        let mut pixels = vec![0u8; row_bytes * pass_height];
+        for py in 0..pass_height {
+            let row_start = cursor;
+            let filter_type = raw[row_start];
+            let src_start = row_start + 1;
+            let dst_start = py * row_bytes;
+            for x in 0..row_bytes {
+                let prev_row_byte = if py > 0 {
+                    pixels[dst_start - row_bytes + x]
+                } else {
+                    0
+                };
+                let left = if x >= bpp { pixels[dst_start + x - bpp] } else { 0 };
+                let up_left = if py > 0 && x >= bpp {
+                    pixels[dst_start - row_bytes + x - bpp]
+                } else {
+                    0
+                };
+                let value = raw[src_start + x];
+                let recon = match filter_type {
+                    0 => value,
+                    1 => value.wrapping_add(left),
+                    2 => value.wrapping_add(prev_row_byte),
+                    3 => value.wrapping_add(((u16::from(left) + u16::from(prev_row_byte)) / 2) as u8),
+                    4 => value.wrapping_add(paeth(left, prev_row_byte, up_left)),
+                    other => return Err(corrupt(format!("invalid PNG filter type {other}"))),
+                };
+                pixels[dst_start + x] = recon;
+            }
+            cursor += row_bytes + 1;
+        }
+        for py in 0..pass_height {
+            let row = &pixels[py * row_bytes..(py + 1) * row_bytes];
+            let y = pass.y0 as usize + py * pass.dy as usize;
+            for px in 0..pass.width as usize {
+                let x = pass.x0 as usize + px * pass.dx as usize;
+                let index = y * width as usize + x;
+                let offset = index * 4;
+                match color_type {
+                    0 => {
+                        let raw_g = read_sample(row, px, 0);
+                        let v = png_sample_to_u8(raw_g, bit_depth);
+                        let a = if trns_gray == Some(raw_g) { 0 } else { 255 };
+                        if let (Some(values), Some(alphas)) = (gray_values.as_mut(), gray_alphas.as_mut()) {
+                            values[index] = v;
+                            alphas[index] = a;
+                        }
+                        rgba[offset..offset + 4].copy_from_slice(&[v, v, v, a]);
+                    }
+                    2 => {
+                        let raw_r = read_sample(row, px, 0);
+                        let raw_g = read_sample(row, px, 1);
+                        let raw_b = read_sample(row, px, 2);
+                        let r = png_sample_to_u8(raw_r, bit_depth);
+                        let g = png_sample_to_u8(raw_g, bit_depth);
+                        let b = png_sample_to_u8(raw_b, bit_depth);
+                        let a = if trns_rgb == Some([raw_r, raw_g, raw_b]) {
+                            0
+                        } else {
+                            255
+                        };
+                        rgba[offset..offset + 4].copy_from_slice(&[r, g, b, a]);
+                    }
+                    3 => {
+                        let idx = read_sample(row, px, 0) as u8;
+                        let color = palette_entries
+                            .get(usize::from(idx))
+                            .copied()
+                            .ok_or_else(|| corrupt("palette index out of range"))?;
+                        if let Some(indices) = indexed_indices.as_mut() {
+                            indices[index] = idx;
+                        }
+                        rgba[offset..offset + 4].copy_from_slice(&[color.r, color.g, color.b, color.a]);
+                    }
+                    4 => {
+                        let raw_g = read_sample(row, px, 0);
+                        let raw_a = read_sample(row, px, 1);
+                        let v = png_sample_to_u8(raw_g, bit_depth);
+                        let a = png_sample_to_u8(raw_a, bit_depth);
+                        if let (Some(values), Some(alphas)) = (gray_values.as_mut(), gray_alphas.as_mut()) {
+                            values[index] = v;
+                            alphas[index] = a;
+                        }
+                        rgba[offset..offset + 4].copy_from_slice(&[v, v, v, a]);
+                    }
+                    6 => {
+                        let r = png_sample_to_u8(read_sample(row, px, 0), bit_depth);
+                        let g = png_sample_to_u8(read_sample(row, px, 1), bit_depth);
+                        let b = png_sample_to_u8(read_sample(row, px, 2), bit_depth);
+                        let a = png_sample_to_u8(read_sample(row, px, 3), bit_depth);
+                        rgba[offset..offset + 4].copy_from_slice(&[r, g, b, a]);
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+    let gray_data = match (gray_values, gray_alphas) {
+        (Some(values), Some(alphas)) => Some((values, alphas)),
+        _ => None,
+    };
+    let indexed_data = indexed_indices.map(|indices| PngIndexedData {
+        indices,
+        palette: palette_entries,
+        transparent_index,
+    });
     Ok(PngDecoded {
         width,
         height,

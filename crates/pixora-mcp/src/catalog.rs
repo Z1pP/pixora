@@ -2237,7 +2237,23 @@ pub fn catalog() -> Vec<ToolDef> {
                 ),
                 ("palette", with_default(p_enum(&["auto", "global", "per_frame"], "Palette mode."), "auto".into())),
                 ("max_colors", with_default(p_int(2, 256, "Maximum colors including transparency when needed."), 256.into())),
-                ("dither", with_default(p_enum(&["none"], "Dithering mode; only none is supported in v1.0."), "none".into())),
+                (
+                    "dither",
+                    with_default(
+                        p_enum(
+                            &["none", "floyd_steinberg", "bayer"],
+                            "Dithering mode for palette mapping: none, floyd_steinberg or bayer.",
+                        ),
+                        "none".into(),
+                    ),
+                ),
+                (
+                    "optimize_frames",
+                    with_default(
+                        p_bool("Emit changed-rectangle diff frames when the sequence has no erasures (smaller animated GIFs)."),
+                        false.into(),
+                    ),
+                ),
                 ("overwrite", with_default(p_bool("Allow overwriting an existing file (requires confirmation under the policy)."), false.into())),
                 ("background_task", with_default(p_bool("Prefer a background task when the client supports Tasks."), false.into())),
                 ("confirm", p_confirm()),
@@ -2245,7 +2261,7 @@ pub fn catalog() -> Vec<ToolDef> {
             ],
             &["document_id"],
         ),
-        output_schema: output_schema("GIF export result: document_id, revision, output {kind, path?, artifact_id?, resource_uri?, bytes, media_type}, width, height, frame_count, frames_used, loop, effective_scale, warnings."),
+        output_schema: output_schema("GIF export result: document_id, revision, output {kind, path?, artifact_id?, resource_uri?, bytes, media_type}, width, height, frame_count, frames_used, loop, effective_scale, color_handling {global_palette, per_frame_palettes, colors_reduced, dither, optimized_frames}, warnings."),
         read_only: false,
         destructive: false,
         idempotent: false,

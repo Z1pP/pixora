@@ -372,7 +372,7 @@ readPixora(bytes):
 
 **Чтение (импорт):**
 
-- Поддерживаются PNG: bit depth 8 (и 1/2/4 — с расширением до 8 для indexed/grayscale; 16 бит → ошибка `FORMAT_UNSUPPORTED` в v1.0 или конвертация P1), color types: 0 (gray), 2 (RGB), 3 (indexed + PLTE, tRNS), 4 (gray+alpha), 6 (RGBA). Interlace: non-interlaced (0) обязателен; Adam7 — P1 (или поддержка, если минимальна; в v1.0 при interlace=1 → `FORMAT_UNSUPPORTED`).
+- Поддерживаются PNG: bit depth 1/2/4/8 (расширение до 8 для indexed/grayscale) и **16 бит** (конвертация сэмплов в 8 бит с округлением; `tRNS` сравнивается по исходной 16-битной глубине), color types: 0 (gray), 2 (RGB), 3 (indexed + PLTE, tRNS), 4 (gray+alpha), 6 (RGBA). Interlace: **non-interlaced (0) и Adam7 (1)** для всех color types и глубин; иное значение interlace → `FORMAT_CORRUPT`. Writer по-прежнему пишет 8-бит без interlace (Stage 13).
 - Обязательна проверка CRC чанков PNG, границ, лимитов (размеры, распакованный объём IDAT — защита от «zip-бомб»); ошибки → `FORMAT_CORRUPT`.
 - Один PNG = один кадр, один слой (`Layer 1` / фон, если непрозрачный — политика: `background: "auto" | "transparent" | "color"`): 
   - color type 6/4 или tRNS → RGBA8 (или Gray8A для gray+alpha);
@@ -477,13 +477,13 @@ readPixora(bytes):
 **Экспорт анимированного GIF89a:**
 
 - **Источник кадров:** выбор `frames`/`tag_id`/все кадры; направление тега разворачивается в последовательность (см. §3.3); `loop` (0 = бесконечно, N = число повторов; по умолчанию 0 — бесконечный цикл; NETSCAPE2.0 application extension); `use_tag_repeat` (по умолчанию false).
-- **Размер:** canvas (или `scale` nearest ≥1); кадры — полные (без оптимизации «только изменённый прямоугольник» в v1.0; P1 — diff-кадры); disposal method: `2` (restore to background) при наличии прозрачности/смещения, иначе `1` (do not dispose) — фиксировано; прозрачный цвет: один индекс, зарезервированный под прозрачность.
+- **Размер:** canvas (или `scale` nearest ≥1); по умолчанию кадры полные, disposal method: `2` (restore to background) при наличии прозрачности/смещения, иначе `1` (do not dispose). Опционально `optimize_frames=true` (Stage 13): если в последовательности нет переходов «непрозрачный → прозрачный», кадры после первого кодируются изменённым прямоугольником (disposal 1, неизменённые пиксели — прозрачный индекс; идентичный кадр — 1×1 skip-кадр), палитра резервирует прозрачный индекс; при наличии стираний — автоматический fallback на полные кадры. Прозрачный цвет: один индекс, зарезервированный под прозрачность.
 - **Задержка:** GIF хранит delay в 1/100 с (целое, 0..65535). `delay_cs = clamp(round(durationMs / 10), 1, 65535)`; если `durationMs % 10 != 0` — предупреждение `GIF_DELAY_ROUNDED` (с фактическим значением); `durationMs < 10` → delay=1 (10 мс) с предупреждением; `durationMs > 655350` → ограничение/ошибка (в Pixora durationMs ≤ 65535 → максимум 6553.5 с = 6554 cs — в пределах). 
 - **Палитра и квантование:** 
   - если все кадры используют ≤ 255 цветов (плюс 1 прозрачный) — точная глобальная палитра (без потерь);
-  - иначе — на каждый кадр локальная палитра ≤ 255 цветов + прозрачный, квантование median cut (`10` §8.2) без дизеринга по умолчанию (`dither: "none"`, P1 — bayer); предупреждение `COLORS_REDUCED` со статистикой;
+  - иначе — на каждый кадр локальная палитра ≤ 255 цветов + прозрачный, квантование median cut (`10` §8.2); дизеринг: `dither: "none"` (default), `"floyd_steinberg"` (диффузия ошибки) или `"bayer"` (упорядоченный 4×4); предупреждение `COLORS_REDUCED` со статистикой;
   - опция `palette: "global" | "per_frame" | "auto"` (по умолчанию `auto`: global, если возможно, иначе per-frame).
-- **Параметры:** `loop` (int ≥0, default 0), `frames`/`tag_id`, `scale` (≥1, default 1), `background` (transparent по умолчанию; цвет — тогда без прозрачного индекса, если не требуется), `dither`, `max_colors` (2..256, default 256), `overwrite`, `fps?` — нет: длительности берутся из кадров (никаких «fps»-переопределений в v1.0).
+- **Параметры:** `loop` (int ≥0, default 0), `frames`/`tag_id`, `scale` (≥1, default 1), `background` (transparent по умолчанию; цвет — тогда без прозрачного индекса, если не требуется), `dither` (`none|floyd_steinberg|bayer`), `optimize_frames` (bool, default false), `max_colors` (2..256, default 256), `overwrite`, `fps?` — нет: длительности берутся из кадров (никаких «fps»-переопределений в v1.0).
 - **Ограничения:** макс. число кадров, размеры (ширина/высота GIF ≤ 65535, но политика ниже), суммарный объём, время; отмена и прогресс. Пустой/нулевой размер → `INVALID_ARGUMENT`.
 - **Импорт GIF** (первый кадр/анимация) — P1; в v1.0 `open_document` для `.gif` возвращает `FORMAT_UNSUPPORTED` (или `import_static_frame` — P1).
 

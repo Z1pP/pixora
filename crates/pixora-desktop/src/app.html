@@ -1767,6 +1767,8 @@ function exportDialog() {
       <label>${esc(t("option.data_format", "JSON layout"))} <select name="data_format"><option value="hash">hash</option><option value="array">array</option></select></label></div>
     <div class="row"><label>${esc(t("option.loop", "Loop"))} <input name="loop" type="number" min="0" max="65535" value="0"></label>
       <label>max colors <input name="max_colors" type="number" min="2" max="256" value="256"></label>
+      <label>Dither <select name="dither"><option value="none">none</option><option value="floyd_steinberg">Floyd–Steinberg</option><option value="bayer">Bayer</option></select></label>
+      <label><input name="optimize_frames" type="checkbox"> Optimize frames</label>
       <label>${esc(t("option.pretty", "Pretty JSON"))} <input name="pretty" type="checkbox" checked></label>
       <label>${esc(t("option.include_cels", "Include cels"))} <input name="include_cels" type="checkbox" checked></label></div>
     <div class="row"><button type="button" id="btnExportPreview">${esc(t("action.preview", "Preview"))}</button><span id="exportPreviewInfo" class="muted"></span></div>
@@ -1778,7 +1780,7 @@ function exportDialog() {
     if (d.format === "png" || d.format === "gif" || d.format === "spritesheet") {
       if (d.scale && d.scale !== 1) params.scale = d.scale;
     }
-    if (d.format === "gif") { params.loop = d.loop; params.max_colors = d.max_colors; params.palette = "auto"; params.background = "transparent"; }
+    if (d.format === "gif") { params.loop = d.loop; params.max_colors = d.max_colors; params.dither = d.dither || "none"; params.optimize_frames = !!d.optimize_frames; params.palette = "auto"; params.background = "transparent"; }
     if (d.format === "spritesheet") {
       params.type = d.sheet_type; params.columns = d.columns; params.shape_padding = d.shape_padding; params.data_format = d.data_format;
     }

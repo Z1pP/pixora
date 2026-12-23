@@ -12,7 +12,7 @@ use pixora_core::animation::{export_sequence, FrameSelection, Timeline};
 use pixora_core::color::{BlendMode, ColorMode, Palette, Rgba8};
 use pixora_core::document::DocumentSnapshot;
 use pixora_core::formats::ase::{write_ase, AseWriteOptions};
-use pixora_core::formats::gif::{encode_gif, GifFrameInput, GifOptions, GifPaletteMode};
+use pixora_core::formats::gif::{encode_gif, GifDitherMode, GifFrameInput, GifOptions, GifPaletteMode};
 use pixora_core::formats::png::{encode_png_gray, encode_png_indexed, encode_png_rgb, encode_png_rgba};
 use pixora_core::formats::spritesheet::{
     build_sheet, build_sheet_json, SheetDataFormat, SheetFrameInput, SheetLayerMeta, SheetMeta, SheetOptions,
@@ -622,13 +622,8 @@ fn export_gif(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions) ->
         return Err(value_out_of_range("max_colors", "max_colors must be in 2..=256"));
     }
     let max_colors = max_colors as u16;
-    let dither = opt_str(params, "dither")?.unwrap_or("none");
-    if dither != "none" {
-        return Err(unsupported_parameter(
-            "dither",
-            format!("GIF dither {dither:?} is not supported in v1.0 (only 'none')"),
-        ));
-    }
+    let dither = GifDitherMode::parse(opt_str(params, "dither")?.unwrap_or("none"))?;
+    let optimize_frames = bool_or(params, "optimize_frames", false)?;
 
     let timeline = Timeline::from_document(doc);
     let sequence = export_sequence(&timeline, &selection, use_tag_repeat)?;
@@ -683,6 +678,8 @@ fn export_gif(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions) ->
             loop_count,
             max_colors,
             palette_mode,
+            dither,
+            optimize_frames,
         },
     )?;
     check_output_bytes_limit(app, encoded.bytes.len())?;
@@ -752,6 +749,8 @@ fn export_gif(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions) ->
                 ("global_palette", encoded.global_palette.into()),
                 ("per_frame_palettes", i64::from(encoded.per_frame_palettes).into()),
                 ("colors_reduced", encoded.colors_reduced.into()),
+                ("dither", encoded.dither.as_str().into()),
+                ("optimized_frames", encoded.optimized_frames.into()),
             ]),
         ),
         ("revision", revision.into()),
