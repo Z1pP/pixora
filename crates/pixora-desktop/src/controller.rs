@@ -2,10 +2,23 @@
 //! and query cache synchronized via events, drives interactive tool sessions,
 //! canvas rendering, AI Activity/takeover, dialogs/settings and exposes a
 //! command facade for the local web shell and tests.
+//!
+//! Desktop previews (`document/export_preview`, `ai/staged_preview`) use the
+//! two-phase Application API split: `prepare_*` captures under the controller
+//! lock (Phase A), `PreparedUiPreview::run_if_current` renders and encodes PNG
+//! without the lock (Phase B), and `finish_ui_preview` stores the artifact and
+//! builds the UI payload under a short lock (Phase C). A newer preview of the
+//! same kind/document supersedes older requests.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
-use pixora_app::{CallOptions, JsonValue, OriginMeta, PixoraApp, Policy, Principal};
+use pixora_app::{
+    CallOptions, CoreError, JsonValue, OriginMeta, PixoraApp, Policy, PreparedOperation, PreparedOutcome,
+    Principal,
+};
 use pixora_observability::{LogLevel, Logger, StderrLogSink};
 
 use crate::canvas::{
@@ -97,6 +110,124 @@ fn now_log_fields(fields: Vec<(&str, JsonValue)>) -> std::collections::BTreeMap<
         .collect()
 }
 
+/// Kind of Desktop UI preview executed through the two-phase path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UiPreviewKind {
+    /// Export-dialog live preview (`document/export_preview`).
+    Export,
+    /// AI staged transaction preview (`ai/staged_preview`).
+    Staged,
+}
+
+impl UiPreviewKind {
+    const fn tag(self) -> u8 {
+        match self {
+            UiPreviewKind::Export => 0,
+            UiPreviewKind::Staged => 1,
+        }
+    }
+
+    /// Web endpoint name backing this preview kind.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            UiPreviewKind::Export => "document/export_preview",
+            UiPreviewKind::Staged => "ai/staged_preview",
+        }
+    }
+}
+
+fn cancelled_preview_outcome() -> PreparedOutcome {
+    PreparedOutcome {
+        result: Err(
+            CoreError::cancelled().with_details(JsonValue::object([("reason", "preview_superseded".into())]))
+        ),
+    }
+}
+
+fn superseded_preview_response(kind: UiPreviewKind, transaction_id: Option<&str>) -> JsonValue {
+    match kind {
+        UiPreviewKind::Export => json_obj(vec![
+            ("superseded", true.into()),
+            ("preview_png_base64", JsonValue::Null),
+            ("data", JsonValue::Null),
+        ]),
+        UiPreviewKind::Staged => json_obj(vec![
+            ("superseded", true.into()),
+            ("preview_png_base64", JsonValue::Null),
+            (
+                "transaction_id",
+                transaction_id
+                    .map(|tx| JsonValue::String(tx.to_string()))
+                    .unwrap_or(JsonValue::Null),
+            ),
+        ]),
+    }
+}
+
+/// Phase-A capture of a Desktop UI preview request.
+///
+/// Phase B ([`PreparedUiPreview::run_if_current`] / [`PreparedUiPreview::run`])
+/// is pure and performs no controller access, so the shared
+/// `Mutex<DesktopApp>` can be released while rendering. Finish the request with
+/// [`DesktopApp::finish_ui_preview`].
+pub struct PreparedUiPreview {
+    kind: UiPreviewKind,
+    document_id: String,
+    transaction_id: Option<String>,
+    generation: u64,
+    generation_counter: Arc<AtomicU64>,
+    prepared: PreparedOperation,
+}
+
+impl std::fmt::Debug for PreparedUiPreview {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedUiPreview")
+            .field("kind", &self.kind)
+            .field("document_id", &self.document_id)
+            .field("current", &self.is_current())
+            .finish()
+    }
+}
+
+impl PreparedUiPreview {
+    /// Preview kind captured in Phase A.
+    pub fn kind(&self) -> UiPreviewKind {
+        self.kind
+    }
+
+    /// Document id captured in Phase A.
+    pub fn document_id(&self) -> &str {
+        &self.document_id
+    }
+
+    /// Transaction id for staged previews (`None` for export previews).
+    pub fn transaction_id(&self) -> Option<&str> {
+        self.transaction_id.as_deref()
+    }
+
+    /// Whether no newer preview of the same kind/document has been prepared.
+    pub fn is_current(&self) -> bool {
+        self.generation_counter.load(Ordering::SeqCst) == self.generation
+    }
+
+    /// Phase B: pure render + PNG encoding; must run without the controller lock.
+    pub fn run(&self) -> PreparedOutcome {
+        self.prepared.run()
+    }
+
+    /// Phase B with stale-request suppression.
+    ///
+    /// If a newer preview of the same kind for the same document was prepared
+    /// after this capture, returns a `CANCELLED` outcome without rendering.
+    pub fn run_if_current(&self) -> PreparedOutcome {
+        if self.is_current() {
+            self.prepared.run()
+        } else {
+            cancelled_preview_outcome()
+        }
+    }
+}
+
 /// In-process Desktop UI controller over one `PixoraApp`.
 pub struct DesktopApp {
     app: PixoraApp,
@@ -109,6 +240,7 @@ pub struct DesktopApp {
     poll_sequence: u64,
     mcp_attach: Option<JsonValue>,
     recovery_entries: Vec<JsonValue>,
+    preview_generations: BTreeMap<(u8, String), Arc<AtomicU64>>,
 }
 
 impl DesktopApp {
@@ -132,6 +264,7 @@ impl DesktopApp {
             poll_sequence: 1,
             mcp_attach: None,
             recovery_entries: Vec::new(),
+            preview_generations: BTreeMap::new(),
         };
         desktop.refresh_capabilities();
         desktop.ensure_subscription();
@@ -315,6 +448,198 @@ impl DesktopApp {
                 .map(UiError::from_api_error)
                 .unwrap_or_else(|| UiError::new("INTERNAL_ERROR", "Malformed API error envelope"));
             Err(error)
+        }
+    }
+
+    fn finish_api_envelope(&mut self, envelope: &JsonValue) -> Result<JsonValue, UiError> {
+        let ok = envelope.get("ok").and_then(JsonValue::as_bool) == Some(true);
+        if ok {
+            Ok(envelope.get("data").cloned().unwrap_or(JsonValue::Null))
+        } else {
+            let error = envelope
+                .get("error")
+                .map(UiError::from_api_error)
+                .unwrap_or_else(|| UiError::new("INTERNAL_ERROR", "Malformed API error envelope"));
+            Err(self.fail(error))
+        }
+    }
+
+    fn next_preview_generation(&mut self, kind: UiPreviewKind, document_id: &str) -> (u64, Arc<AtomicU64>) {
+        let counter = Arc::clone(
+            self.preview_generations
+                .entry((kind.tag(), document_id.to_string()))
+                .or_insert_with(|| Arc::new(AtomicU64::new(0))),
+        );
+        let generation = counter.fetch_add(1, Ordering::SeqCst) + 1;
+        (generation, counter)
+    }
+
+    fn prepare_ui_preview(
+        &mut self,
+        kind: UiPreviewKind,
+        document_id: &str,
+        api_params: JsonValue,
+        transaction_id: Option<String>,
+    ) -> PreparedUiPreview {
+        self.state.counters.record("get_document_preview");
+        let options = self.options();
+        let (generation, generation_counter) = self.next_preview_generation(kind, document_id);
+        let prepared = self
+            .app
+            .prepare_operation("get_document_preview", api_params, &options);
+        PreparedUiPreview {
+            kind,
+            document_id: document_id.to_string(),
+            transaction_id,
+            generation,
+            generation_counter,
+            prepared,
+        }
+    }
+
+    fn prepare_export_preview_for(&mut self, doc_id: &str, params: &JsonValue) -> PreparedUiPreview {
+        let mut api_params = params.clone();
+        if let Some(obj) = api_params.as_object_mut() {
+            obj.insert("document_id".to_string(), doc_id.to_string().into());
+        }
+        self.prepare_ui_preview(UiPreviewKind::Export, doc_id, api_params, None)
+    }
+
+    /// Phase A for the export preview web endpoint (`document/export_preview`):
+    /// resolves the document and captures an immutable preview snapshot under
+    /// the controller lock.
+    pub fn prepare_export_preview(
+        &mut self,
+        command_params: &JsonValue,
+    ) -> Result<PreparedUiPreview, UiError> {
+        let doc_id = self.require_doc_from_params(command_params)?;
+        let preview_params = command_params
+            .get("params")
+            .cloned()
+            .unwrap_or_else(JsonValue::empty_object);
+        Ok(self.prepare_export_preview_for(&doc_id, &preview_params))
+    }
+
+    fn prepare_staged_preview_for(&mut self, doc_id: &str) -> Result<PreparedUiPreview, UiError> {
+        if self.state.find_tab(doc_id).is_none() {
+            return Err(self.fail(UiError::new("NO_ACTIVE_DOCUMENT", "Document not found")));
+        }
+        let lease = self.state.find_tab(doc_id).map(|tab| {
+            (
+                tab.lease_transaction_id().map(str::to_string),
+                tab.context_id.clone(),
+            )
+        });
+        let Some((Some(tx_id), context_id)) = lease else {
+            return Err(self.fail(UiError::new("CONFLICT", "No active AI transaction")));
+        };
+        let mut params = json_obj(vec![
+            ("document_id", doc_id.to_string().into()),
+            ("transaction_id", tx_id.clone().into()),
+            ("include_staged", true.into()),
+            ("target", "document".into()),
+            ("scale", 1.into()),
+            ("max_width", 256.into()),
+            ("max_height", 256.into()),
+        ]);
+        if let Some(context_id) = context_id {
+            params.insert("context_id", JsonValue::from(context_id));
+        }
+        Ok(self.prepare_ui_preview(UiPreviewKind::Staged, doc_id, params, Some(tx_id)))
+    }
+
+    /// Phase A for the AI staged preview web endpoint (`ai/staged_preview`):
+    /// resolves the active AI transaction and captures its staged overlay
+    /// snapshot under the controller lock.
+    pub fn prepare_staged_preview(
+        &mut self,
+        command_params: &JsonValue,
+    ) -> Result<PreparedUiPreview, UiError> {
+        let doc_id = self.require_doc_from_params(command_params)?;
+        self.prepare_staged_preview_for(&doc_id)
+    }
+
+    /// Phase C for a Desktop UI preview: stores the preview artifact, updates
+    /// the AI staged summary and builds the web endpoint payload.
+    ///
+    /// Superseded requests (a newer preview for the same kind/document was
+    /// prepared) or staged previews whose AI lease no longer matches discard
+    /// their Phase B outcome, finish as `CANCELLED` (no artifact/event) and
+    /// return `{superseded: true, preview_png_base64: null, ...}`.
+    pub fn finish_ui_preview(
+        &mut self,
+        pending: PreparedUiPreview,
+        outcome: PreparedOutcome,
+    ) -> Result<JsonValue, UiError> {
+        let PreparedUiPreview {
+            kind,
+            document_id,
+            transaction_id,
+            generation,
+            generation_counter,
+            prepared,
+        } = pending;
+        let current = generation_counter.load(Ordering::SeqCst) == generation;
+        let staged_lease_matches = kind != UiPreviewKind::Staged
+            || transaction_id.as_deref().is_some_and(|tx| {
+                self.state
+                    .find_tab(&document_id)
+                    .and_then(|tab| tab.lease_transaction_id())
+                    == Some(tx)
+            });
+        if !current || !staged_lease_matches {
+            let _ = self.app.finish_operation(prepared, cancelled_preview_outcome());
+            return Ok(superseded_preview_response(kind, transaction_id.as_deref()));
+        }
+        let envelope = self.app.finish_operation(prepared, outcome);
+        let data = self.finish_api_envelope(&envelope)?;
+        match kind {
+            UiPreviewKind::Export => {
+                let png = at(&data, "preview.bytes_base64")
+                    .and_then(JsonValue::as_str)
+                    .map(str::to_string);
+                let mut summary = data;
+                if let Some(preview) = summary
+                    .as_object_mut()
+                    .and_then(|map| map.get_mut("preview"))
+                    .and_then(JsonValue::as_object_mut)
+                {
+                    preview.remove("bytes_base64");
+                }
+                Ok(json_obj(vec![
+                    (
+                        "preview_png_base64",
+                        png.map(JsonValue::String).unwrap_or(JsonValue::Null),
+                    ),
+                    ("data", summary),
+                ]))
+            }
+            UiPreviewKind::Staged => {
+                let png = at(&data, "preview.bytes_base64")
+                    .and_then(JsonValue::as_str)
+                    .map(str::to_string);
+                if let Some(tab) = self.state.find_tab_mut(&document_id) {
+                    let mut summary = data;
+                    if let Some(preview) = summary
+                        .as_object_mut()
+                        .and_then(|map| map.get_mut("preview"))
+                        .and_then(JsonValue::as_object_mut)
+                    {
+                        preview.remove("bytes_base64");
+                    }
+                    tab.staged_preview = Some(summary);
+                }
+                Ok(json_obj(vec![
+                    (
+                        "preview_png_base64",
+                        png.map(JsonValue::String).unwrap_or(JsonValue::Null),
+                    ),
+                    (
+                        "transaction_id",
+                        transaction_id.map(JsonValue::String).unwrap_or(JsonValue::Null),
+                    ),
+                ]))
+            }
         }
     }
 
@@ -1129,6 +1454,7 @@ impl DesktopApp {
             Ok(data) => {
                 self.state.remove_tab(doc_id);
                 self.cache.invalidate_document(doc_id);
+                self.preview_generations.retain(|(_, id), _| id != doc_id);
                 let _ = self.poll();
                 Ok(data)
             }
@@ -1166,35 +1492,13 @@ impl DesktopApp {
         Ok(data)
     }
 
-    /// Live preview for export dialogs (`get_document_preview`).
+    /// Live preview for export dialogs (`get_document_preview`), synchronous
+    /// wrapper over the two-phase helpers (the web shell releases the
+    /// controller lock around Phase B; see [`DesktopApp::prepare_export_preview`]).
     pub fn export_preview(&mut self, doc_id: &str, params: &JsonValue) -> Result<JsonValue, UiError> {
-        let mut api_params = params.clone();
-        if let Some(obj) = api_params.as_object_mut() {
-            obj.insert("document_id".to_string(), doc_id.to_string().into());
-        }
-        let data = self
-            .api("get_document_preview", api_params)
-            .map_err(|e| self.fail(e))?;
-        let png = data
-            .get("preview")
-            .and_then(|preview| preview.get("bytes_base64"))
-            .and_then(JsonValue::as_str)
-            .map(str::to_string);
-        let mut summary = data;
-        if let Some(preview) = summary
-            .as_object_mut()
-            .and_then(|map| map.get_mut("preview"))
-            .and_then(JsonValue::as_object_mut)
-        {
-            preview.remove("bytes_base64");
-        }
-        Ok(json_obj(vec![
-            (
-                "preview_png_base64",
-                png.map(JsonValue::String).unwrap_or(JsonValue::Null),
-            ),
-            ("data", summary),
-        ]))
+        let pending = self.prepare_export_preview_for(doc_id, params);
+        let outcome = pending.run_if_current();
+        self.finish_ui_preview(pending, outcome)
     }
 
     /// Activates a document tab in the API and UI state.
@@ -2976,50 +3280,13 @@ impl DesktopApp {
         self.undo(doc_id)
     }
 
-    /// Returns staged preview metadata for the AI lease (for badge/mini-preview).
+    /// Returns staged preview metadata for the AI lease (for badge/mini-preview),
+    /// synchronous wrapper over the two-phase helpers (the web shell releases
+    /// the controller lock around Phase B; see [`DesktopApp::prepare_staged_preview`]).
     pub fn staged_preview(&mut self, doc_id: &str) -> Result<JsonValue, UiError> {
-        let Some(tab) = self.state.find_tab(doc_id) else {
-            return Err(self.fail(UiError::new("NO_ACTIVE_DOCUMENT", "Document not found")));
-        };
-        let Some(tx_id) = tab.lease_transaction_id().map(str::to_string) else {
-            return Err(self.fail(UiError::new("CONFLICT", "No active AI transaction")));
-        };
-        let mut params = json_obj(vec![
-            ("document_id", doc_id.to_string().into()),
-            ("transaction_id", tx_id.clone().into()),
-            ("include_staged", true.into()),
-            ("target", "document".into()),
-            ("scale", 1.into()),
-            ("max_width", 256.into()),
-            ("max_height", 256.into()),
-        ]);
-        if let Some(context_id) = tab.context_id.clone() {
-            params.insert("context_id", JsonValue::from(context_id));
-        }
-        let data = self
-            .api("get_document_preview", params)
-            .map_err(|e| self.fail(e))?;
-        let png = at(&data, "preview.bytes_base64")
-            .and_then(JsonValue::as_str)
-            .map(str::to_string);
-        if let Some(tab) = self.state.find_tab_mut(doc_id) {
-            let mut summary = data.clone();
-            if let Some(preview) = summary
-                .as_object_mut()
-                .and_then(|map| map.get_mut("preview"))
-                .and_then(JsonValue::as_object_mut)
-            {
-                preview.remove("bytes_base64");
-            }
-            tab.staged_preview = Some(summary);
-        }
-        Ok(json_obj(vec![
-            (
-                "preview_png_base64",
-                png.map(JsonValue::String).unwrap_or(JsonValue::Null),
-            ),
-            ("transaction_id", tx_id.into()),
-        ]))
+        let pending = self.prepare_staged_preview_for(doc_id)?;
+        let outcome = pending.run_if_current();
+        self.finish_ui_preview(pending, outcome)
     }
 
     /// Cached crash-recovery journal entries for the recovery dialog.

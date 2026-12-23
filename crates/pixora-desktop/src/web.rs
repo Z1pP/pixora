@@ -11,6 +11,11 @@
 //! * every `/api/*` call requires the per-run `X-Pixora-Token` header;
 //! * response headers forbid caching/sniffing and never enable CORS;
 //! * request body/header limits and socket timeouts bound resource usage.
+//!
+//! `document/export_preview` and `ai/staged_preview` use the two-phase
+//! Application API split: the controller lock is released while Phase B
+//! renders/encodes PNG, and a newer preview of the same kind/document
+//! supersedes older requests.
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -238,6 +243,55 @@ fn simple_error(status: u16, reason: &'static str, code: &str, message: &str) ->
     )
 }
 
+fn preview_api_response(result: Result<JsonValue, UiError>, language: &str) -> WebResponse {
+    match result {
+        Ok(data) => json_status(
+            200,
+            "OK",
+            JsonValue::object([("ok", true.into()), ("data", data)]),
+        ),
+        Err(error) => json_status(
+            200,
+            "OK",
+            JsonValue::object([("ok", false.into()), ("error", error.to_json(language))]),
+        ),
+    }
+}
+
+/// Runs a UI preview endpoint through the two-phase `get_document_preview`
+/// split: Phase A captures under the controller lock, Phase B renders/encodes
+/// PNG with the lock released, Phase C finalizes under a short lock.
+fn handle_preview_request(desktop: &Mutex<DesktopApp>, endpoint: &str, params: &JsonValue) -> WebResponse {
+    let prepared = {
+        let mut app = desktop.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if endpoint == "document/export_preview" {
+            app.prepare_export_preview(params)
+        } else {
+            app.prepare_staged_preview(params)
+        }
+    };
+    let pending = match prepared {
+        Ok(pending) => pending,
+        Err(error) => {
+            let language = desktop
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .state()
+                .language()
+                .to_string();
+            return preview_api_response(Err(error), &language);
+        }
+    };
+    let outcome = pending.run_if_current();
+    let (result, language) = {
+        let mut app = desktop.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let result = app.finish_ui_preview(pending, outcome);
+        let language = app.state().language().to_string();
+        (result, language)
+    };
+    preview_api_response(result, &language)
+}
+
 /// Handles one web-shell request against the shared controller.
 pub fn handle_web_request(
     desktop: &Mutex<DesktopApp>,
@@ -352,6 +406,9 @@ pub fn handle_web_request(
         }
     };
     let endpoint = &path["/api/".len()..];
+    if endpoint == "document/export_preview" || endpoint == "ai/staged_preview" {
+        return handle_preview_request(desktop, endpoint, &params);
+    }
     let mut app = match desktop.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
