@@ -1,5 +1,7 @@
 # План этапа P10 — Desktop App Window (post-1.0)
 
+> **Обновление Stage 15:** нативное окно получило режим `--smoke` (проверка загрузки SPA в системном WebView для CI на Windows/Linux/macOS); release workflow и архивы бандла добавлены в Stage 15.
+
 - **Дата:** 20.12.2026
 - **Статус:** завершён (P10-01 — app-mode окно `--app-window`; P10-02 — нативное окно `pixora-desktop-native`; P10-03 — проверки и поставка)
 - **Основание:** [`P9_CORE_REPORT.md`](P9_CORE_REPORT.md) §5, [`adr/IADR-0010`](adr/IADR-0010-p9-integration-hardening-release.md) §3, [`../Architecture/20_EXTENSIBILITY.md`](../Architecture/20_EXTENSIBILITY.md)

@@ -779,7 +779,7 @@ function scheduleCanvas(delay = 16) {
   canvasScheduledAt = now;
   canvasTimer = setTimeout(() => { canvasTimer = null; refreshCanvas().catch(showError); }, delay);
 }
-async function refreshCanvas() {
+async function refreshCanvas(attempt = 0) {
   const doc = activeDoc();
   const canvasEl = $("canvasImg");
   if (!doc) {
@@ -801,7 +801,18 @@ async function refreshCanvas() {
   if (V.cursor) { params.cursor_x = V.cursor.x; params.cursor_y = V.cursor.y; }
   const seq = ++canvasRequestSeq;
   const frame = await apiFrame("canvas_raw", params);
-  if (!frame || seq !== canvasRequestSeq) return;
+  if (seq !== canvasRequestSeq) return;
+  if (!frame) {
+    // The server supersedes older Phase-A captures, so if this request reached
+    // Phase A before an earlier client request it can be skipped even though
+    // it is the newest one here (the earlier response is then ignored by the
+    // sequence check above). Retry while this request is still current.
+    if (attempt < 4 && activeDoc() && activeDoc().document_id === doc.document_id) {
+      return refreshCanvas(attempt + 1);
+    }
+    scheduleCanvas(10);
+    return;
+  }
   const res = frame.meta;
   lastCanvas = res;
   V.zoom = res.zoom; V.panX = res.pan_x; V.panY = res.pan_y;

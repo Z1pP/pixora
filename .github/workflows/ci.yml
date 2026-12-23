@@ -32,7 +32,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev pkg-config
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev pkg-config xvfb
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -42,6 +42,34 @@ jobs:
 
       - name: Tests (workspace, all targets)
         run: cargo test --workspace --all-targets --locked
+
+      - name: Build native window binary
+        run: cargo build --locked -p pixora-adapter-native
+
+      - name: Native window smoke (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ws = Join-Path $env:RUNNER_TEMP "pixora-native-smoke"
+          New-Item -ItemType Directory -Force -Path $ws | Out-Null
+          & .\target\debug\pixora-desktop-native.exe --smoke --no-mcp-attach --allow-multiple --workspace $ws --port 0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Native window smoke (Linux, Xvfb)
+        if: runner.os == 'Linux'
+        env:
+          GDK_BACKEND: x11
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+        run: |
+          mkdir -p "$RUNNER_TEMP/pixora-native-smoke"
+          xvfb-run -a ./target/debug/pixora-desktop-native --smoke --no-mcp-attach --allow-multiple --workspace "$RUNNER_TEMP/pixora-native-smoke" --port 0
+
+      - name: Native window smoke (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/pixora-native-smoke"
+          ./target/debug/pixora-desktop-native --smoke --no-mcp-attach --allow-multiple --workspace "$RUNNER_TEMP/pixora-native-smoke" --port 0
 
       - name: Documentation builds
         run: cargo doc --workspace --no-deps --locked

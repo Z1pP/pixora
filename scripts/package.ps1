@@ -9,7 +9,7 @@ $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
     if (-not $SkipBuild) {
-        Write-Host "==> cargo build --release --locked -p pixora-desktop -p pixora-desktop-native -p pixora-mcp"
+        Write-Host "==> cargo build --release --locked -p pixora-desktop -p pixora-adapter-native -p pixora-mcp"
         cargo build --release --locked -p pixora-desktop -p pixora-adapter-native -p pixora-mcp
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
@@ -58,6 +58,8 @@ try {
     Copy-Item (Join-Path $root "Documentation\Implementation\STAGE13_FORMATS_SPEC.md") $bundle
     Copy-Item (Join-Path $root "Documentation\Implementation\STAGE14_RELEASE_E2E_REPORT.md") $bundle
     Copy-Item (Join-Path $root "Documentation\Implementation\STAGE14_RELEASE_E2E_SPEC.md") $bundle
+    Copy-Item (Join-Path $root "Documentation\Implementation\STAGE15_RELEASE_PIPELINE_REPORT.md") $bundle
+    Copy-Item (Join-Path $root "Documentation\Implementation\STAGE15_RELEASE_PIPELINE_SPEC.md") $bundle
 
     # Smoke-check the packaged binaries.
     $dv = (& (Join-Path $bundle "pixora-desktop$ext") --version)
@@ -77,8 +79,12 @@ try {
         "$hash  $($_.Name)"
     }
     Set-Content -Path (Join-Path $bundle "SHA256SUMS.txt") -Value $lines -Encoding ASCII
+    $archive = Join-Path (Join-Path $root $OutputDir) "$bundleName.zip"
+    if (Test-Path $archive) { Remove-Item -Force $archive }
+    Compress-Archive -Path $bundle -DestinationPath $archive -Force
     Write-Host "Bundle ready: $bundle"
     Write-Host "Checksums:    $(Join-Path $bundle 'SHA256SUMS.txt')"
+    Write-Host "Archive:      $archive"
 } finally {
     Pop-Location
 }
