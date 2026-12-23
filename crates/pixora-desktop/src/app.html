@@ -602,6 +602,8 @@ let pendingMove = null;
 let gestureLoop = null;
 let gestureStartPromise = null;
 let canvasRequestSeq = 0;
+let exportPreviewSeq = 0;
+let stagedPreviewSeq = 0;
 let panDrag = null;
 let canvasTimer = null;
 let canvasScheduledAt = 0;
@@ -1442,12 +1444,14 @@ function renderToasts() {
 // Modal dialogs
 // ---------------------------------------------------------------------------
 function openModal(kind, title, bodyHtml, onSubmit, submitLabel, wide = false) {
+  exportPreviewSeq += 1;
+  stagedPreviewSeq += 1;
   S.modal = { kind, title, bodyHtml, onSubmit, submitLabel, wide };
   renderModal();
   const first = document.querySelector("#modalRoot input, #modalRoot select, #modalRoot button.primary");
   if (first) first.focus();
 }
-function closeModal() { S.modal = null; renderModal(); }
+function closeModal() { exportPreviewSeq += 1; stagedPreviewSeq += 1; S.modal = null; renderModal(); }
 function renderModal() {
   const root = $("modalRoot");
   if (!S.modal) { root.innerHTML = ""; return; }
@@ -1803,11 +1807,17 @@ function exportDialog() {
     const format = form.elements.format.value;
     const params = format === "spritesheet" ? { target: "spritesheet", sheet: { type: form.elements.sheet_type.value, columns: Number(form.elements.columns.value), shape_padding: Number(form.elements.shape_padding.value) } }
       : { target: "frame", scale: Math.min(4, Number(form.elements.scale.value) || 1) };
+    const seq = ++exportPreviewSeq;
     try {
       const res = await api("document/export_preview", { document_id: doc.document_id, params });
-      $("exportPreview").innerHTML = `<img class="preview-img" src="data:image/png;base64,${res.preview_png_base64}" alt="Export preview">`;
-      $("exportPreviewInfo").textContent = `${res.data.width}×${res.data.height}`;
-    } catch (e) { showError(e); }
+      if (seq !== exportPreviewSeq || !res || res.superseded || !res.preview_png_base64) return;
+      if (!activeDoc() || activeDoc().document_id !== doc.document_id) return;
+      const host = $("exportPreview");
+      if (!host) return;
+      host.innerHTML = `<img class="preview-img" src="data:image/png;base64,${res.preview_png_base64}" alt="Export preview">`;
+      const info = $("exportPreviewInfo");
+      if (info) info.textContent = `${res.data.width}×${res.data.height}`;
+    } catch (e) { if (seq === exportPreviewSeq) showError(e); }
   };
 }
 function settingsDialog() {
@@ -2058,10 +2068,16 @@ document.addEventListener("click", async ev => {
       case "sel-delete": await handleSelectionDelete(); break;
       case "ai-takeover": confirmDialog(t("panel.confirm", "Confirmation"), t("ai.takeover_confirm", "Take over?"), async () => { await doAction(() => api("ai/takeover", { document_id: activeDoc().document_id })); }); break;
       case "ai-staged": {
+        const active = activeDoc();
+        if (!active) break;
+        const docId = active.document_id;
+        const seq = ++stagedPreviewSeq;
         try {
-          const res = await api("ai/staged_preview", { document_id: activeDoc().document_id });
-          openModal("staged", t("ai.staged", "AI staged preview"), `<p class="muted">${esc(t("ai.staged", "AI staged preview"))} · ${esc(res.transaction_id)}</p><img class="preview-img" src="data:image/png;base64,${res.preview_png_base64}" alt="AI staged preview">`, null, null, true);
-        } catch (e) { showError(e); }
+          const res = await api("ai/staged_preview", { document_id: docId });
+          if (seq === stagedPreviewSeq && activeDoc() && activeDoc().document_id === docId && res && !res.superseded && res.preview_png_base64) {
+            openModal("staged", t("ai.staged", "AI staged preview"), `<p class="muted">${esc(t("ai.staged", "AI staged preview"))} · ${esc(res.transaction_id)}</p><img class="preview-img" src="data:image/png;base64,${res.preview_png_base64}" alt="AI staged preview">`, null, null, true);
+          }
+        } catch (e) { if (seq === stagedPreviewSeq) showError(e); }
         break;
       }
       case "ai-undo": await doAction(() => api("ai/undo", { document_id: activeDoc().document_id })); break;

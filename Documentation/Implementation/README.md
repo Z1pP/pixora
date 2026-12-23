@@ -30,6 +30,7 @@
 | MCP Hardening Stage 7 | AI Context E2E hardening & acceptance (MCP/stdio/HTTP, attached, fault matrix, two-phase concurrency, manual benchmarks) | **Завершён** | [STAGE7_AI_CONTEXT_HARDENING_REPORT.md](STAGE7_AI_CONTEXT_HARDENING_REPORT.md), [STAGE7_AI_CONTEXT_HARDENING_SPEC.md](STAGE7_AI_CONTEXT_HARDENING_SPEC.md), [STAGE7_AI_CONTEXT_ACCEPTANCE_MATRIX.md](STAGE7_AI_CONTEXT_ACCEPTANCE_MATRIX.md) |
 | MCP Hardening Stage 8 | Live-уведомления AI Context и lease-события (`EditingContextChanged`, адресные MCP-подписки) | **Завершён** | [STAGE8_LIVE_CONTEXT_NOTIFICATIONS_REPORT.md](STAGE8_LIVE_CONTEXT_NOTIFICATIONS_REPORT.md), [STAGE8_LIVE_CONTEXT_NOTIFICATIONS_SPEC.md](STAGE8_LIVE_CONTEXT_NOTIFICATIONS_SPEC.md) |
 | Stage 9 | Реальный DEFLATE-энкодер (LZ77 + fixed/dynamic Huffman для `.pixora`/PNG/ASE/preview) | **Завершён** | [STAGE9_DEFLATE_ENCODER_REPORT.md](STAGE9_DEFLATE_ENCODER_REPORT.md), [STAGE9_DEFLATE_ENCODER_SPEC.md](STAGE9_DEFLATE_ENCODER_SPEC.md) |
+| Stage 10 | Desktop UI preview через two-phase Phase B (фоновый рендер preview без `Mutex<DesktopApp>`, latest-wins/stale guard) | **Завершён** | [STAGE10_UI_PHASE_B_PREVIEW_REPORT.md](STAGE10_UI_PHASE_B_PREVIEW_REPORT.md), [STAGE10_UI_PHASE_B_PREVIEW_SPEC.md](STAGE10_UI_PHASE_B_PREVIEW_SPEC.md) |
 
 ---
 

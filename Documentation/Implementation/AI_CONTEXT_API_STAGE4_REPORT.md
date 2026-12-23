@@ -1,5 +1,7 @@
 # Stage 4 — AI Context API: отчёт о реализации
 
+> **Обновление Stage 10:** ограничение «UI in-process preview остаётся синхронным под `Mutex<DesktopApp>`» закрыто — Desktop web-shell выполняет `document/export_preview` и `ai/staged_preview` через two-phase Phase B без удержания контроллера, с latest-wins и stale lease guard, см. [`STAGE10_UI_PHASE_B_PREVIEW_REPORT.md`](STAGE10_UI_PHASE_B_PREVIEW_REPORT.md).
+
 > **Статус:** реализовано и проверено; ожидает независимого ревью/мерджа отдельным PR `feature/stage4-ai-context-api` (стек поверх Stage 3).
 > **Спецификация:** [`STAGE4_AI_CONTEXT_API_SPEC.md`](STAGE4_AI_CONTEXT_API_SPEC.md) (согласована; открытые вопросы §10 закрыты принятыми предложениями).
 

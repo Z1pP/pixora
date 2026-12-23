@@ -30,6 +30,6 @@ pub mod i18n;
 pub mod state;
 pub mod web;
 
-pub use controller::DesktopApp;
+pub use controller::{DesktopApp, PreparedUiPreview, UiPreviewKind};
 pub use state::{UiError, UiSettings, UiState};
 pub use web::{handle_web_request, WebConfig, WebRequest, WebResponse, WebServer};
