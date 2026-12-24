@@ -2,7 +2,8 @@
 # Usage: .\scripts\package.ps1 [-OutputDir dist] [-SkipBuild]
 param(
     [string]$OutputDir = "dist",
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$SkipInstaller
 )
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -68,8 +69,11 @@ try {
     Copy-Item (Join-Path $root "Documentation\Implementation\STAGE15_RELEASE_PIPELINE_SPEC.md") $bundle
     Copy-Item (Join-Path $root "Documentation\Implementation\UI_REDESIGN_REPORT.md") $bundle
     Copy-Item (Join-Path $root "Documentation\Implementation\UX_POLISH_VALIDATION_REPORT.md") $bundle
-    Copy-Item (Join-Path $root "Documentation\Implementation\POST_1_1_0_READINESS_REPORT.md") $bundle
+    $postReport = Join-Path $root "Documentation\Implementation\POST_1_1_0_READINESS_REPORT.md"
+    if (Test-Path -LiteralPath $postReport) { Copy-Item $postReport $bundle }
     Copy-Item (Join-Path $root "Documentation\Implementation\RELEASE_NOTES_v1.1.0.md") $bundle
+    if (Test-Path (Join-Path $root "scripts\update.ps1")) { Copy-Item (Join-Path $root "scripts\update.ps1") $bundle }
+    if (Test-Path (Join-Path $root "scripts\update.sh")) { Copy-Item (Join-Path $root "scripts\update.sh") $bundle }
     # Keep screenshots at the README-relative path so images resolve inside the bundle too.
     $shotsSource = Join-Path $root "Documentation\Implementation\screenshots"
     if (Test-Path $shotsSource) {
@@ -104,6 +108,33 @@ try {
     Write-Host "Bundle ready: $bundle"
     Write-Host "Checksums:    $(Join-Path $bundle 'SHA256SUMS.txt')"
     Write-Host "Archive:      $archive"
+
+    if (-not $SkipInstaller) {
+        $makensisPath = $null
+        $makensisCmd = Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($makensisCmd) { $makensisPath = $makensisCmd.Source }
+        if (-not $makensisPath) {
+            $candidates = @(
+                (Join-Path ${env:ProgramFiles(x86)} "NSIS\makensis.exe"),
+                (Join-Path $env:ProgramFiles "NSIS\makensis.exe")
+            )
+            foreach ($candidate in $candidates) {
+                if ($candidate -and (Test-Path -LiteralPath $candidate)) { $makensisPath = $candidate; break }
+            }
+        }
+        if ($makensisPath) {
+            $nsi = Join-Path $root "packaging\windows\pixora.nsi"
+            if (-not (Test-Path $nsi)) { throw "NSIS script not found: $nsi" }
+            $installer = Join-Path (Join-Path $root $OutputDir) "Pixora-$desktopVersion-windows-$arch-setup.exe"
+            if (Test-Path $installer) { Remove-Item -Force $installer }
+            & $makensisPath "/DBUNDLE_DIR=$bundleFull" "/DAPP_VERSION=$desktopVersion" "/DOUTFILE=$installer" $nsi
+            if ($LASTEXITCODE -ne 0) { throw "NSIS installer build failed (exit $LASTEXITCODE)" }
+            if (-not (Test-Path $installer)) { throw "NSIS installer was not produced: $installer" }
+            Write-Host "Installer:    $installer"
+        } else {
+            Write-Host "NSIS (makensis) not found; skipping Windows installer (-SkipInstaller to silence)."
+        }
+    }
 } finally {
     Pop-Location
 }

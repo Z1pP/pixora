@@ -55,6 +55,17 @@
 - В `.github/workflows/release.yml` добавлены явные `permissions: contents: read`, `timeout-minutes: 45` для матрицы упаковки и job `publish GitHub Release assets` (только для тегов `v*`): скачивает все три артефакта, создаёт release при отсутствии, загружает `*.zip`, `*.tar.gz` и `release-archives.sha256` через `gh release upload --clobber`.
 - **Итог по `startup_failure` и артефактам:** причина runs #2–#5 не подтверждена (вероятно, временная проблема GitHub Actions); после мержа PR #18 (`09a70dc`) и повторного `workflow_dispatch` на теге `v1.1.0` run #6 собрал Ubuntu и Windows, а run #8 (`51626127387`) успешно завершил все три jobs, включая macOS. Из run #8 скачаны и проверены: `pixora-1.1.0-linux-x86_64.tar.gz` (9 619 921 Б), `pixora-1.1.0-darwin-arm64.tar.gz` (8 753 885 Б, 31/31 checksum’ов совпали), `pixora-1.1.0-windows-amd64.zip` (уже опубликован локальный бандл); все три архива и обновлённый `release-archives.sha256` (295 Б, SHA-256 всех трёх архивов) прикреплены к GitHub Release `v1.1.0`, тело релиза дополнено разделом «Бандлы релиза». macOS runner периодически остаётся в очереди (CI #110 macOS job прошёл успешно, включая интерактивный native `--smoke`).
 
+### 1.6 Unsigned OS-установщики и portable updater
+
+- **Windows NSIS:** `packaging/windows/pixora.nsi` + `scripts/package.ps1` — `Pixora-<version>-windows-<arch>-setup.exe` (per-user установка в `%LOCALAPPDATA%\Programs\Pixora`, ярлыки Start Menu/Desktop, uninstaller, запись в Uninstall registry). Release workflow автоматически проверяет/ставит NSIS (`choco install nsis`, если `makensis` не найден). Флаг `-SkipInstaller` отключает сборку.
+- **Linux `.deb`:** `scripts/package.sh` при наличии `dpkg-deb` собирает `pixora-<version>-linux-<arch>.deb` (`-Zxz`): `/usr/lib/pixora/*`, symlink’и `/usr/bin/pixora-{desktop,desktop-native,mcp}`, `/usr/share/applications/pixora.desktop`, `Depends: libc6, libgcc-s1`, `Recommends` WebKitGTK/GTK/soup.
+- **macOS `.dmg`:** `scripts/package.sh` при наличии `hdiutil` собирает `pixora-<version>-darwin-<arch>.dmg` (бандл + symlink `Applications`).
+- **Portable updater:** `scripts/update.ps1` и `scripts/update.sh` кладутся в бандл:
+  - запрашивают `releases/latest` GitHub, сравнивают версию с локальным `pixora-desktop --version` (`--check`/`-CheckOnly` → exit 10, если доступно обновление);
+  - скачивают архив для текущей ОС/архитектуры, проверяют SHA-256 по `release-archives.sha256` и все файлы бандла по `SHA256SUMS.txt`;
+  - сохраняют старые бинарники в `.backup-<version>`, заменяют файлы бандла. Требует закрыть запущенный Pixora; не является фоновым/тихим автообновлением и не требует прав администратора для portable-бандла.
+- **CI-проверка (ветка `feature/installers-and-updater`):** run #11 — Windows NSIS installer `Pixora-1.1.0-windows-amd64-setup.exe` (4 342 382 Б) и Ubuntu `.deb` (6 039 122 Б) собраны; run #10 — macOS `.dmg` (9 814 532 Б) собран; внутренние checksums новых бандлов — 34/34 совпали. Локально: `package.ps1 -SkipBuild -SkipInstaller` (34 checksum’а), `update.ps1 -CheckOnly` (up to date, exit 0) и `update.ps1 -Force` (download → archive checksum → bundle checksums → backup → replace, exit 0).
+
 ## 2. Проверки
 
 - `scripts/check.ps1` — **All checks passed** (`fmt --check`, `clippy -D warnings`, workspace tests, `cargo doc`).
@@ -64,10 +75,12 @@
 - CI run #110 на `main` — success на Ubuntu, Windows и macOS; интерактивный native `--smoke` прошёл на всех трёх ОС (Windows, Linux Xvfb, macOS), debug-пороги B10/B12 — на Ubuntu.
 - `cargo test --locked -p pixora-desktop --test p8_shell --test p8_dialogs_web --test p19_ui_preview --test p20_canvas_phase_b --test p23_ui_redesign` — passed.
 - Release bundle run #8 (тег `v1.1.0`) — success на Ubuntu/Windows/macOS; Linux и macOS архивы и `release-archives.sha256` прикреплены к GitHub Release `v1.1.0`.
+- `bash -n scripts/package.sh`, `bash -n scripts/update.sh` — syntax OK; PowerShell parser — `scripts/package.ps1`/`scripts/update.ps1` syntax OK.
+- CI installers (ветка): run #11 — Windows NSIS + Ubuntu `.deb`; run #10 — macOS `.dmg`; внутренние checksums бандлов 34/34.
 
 ## 3. Что остаётся внешним / требует действий пользователя
 
 1. **Ротация GitHub PAT**, случайно попавшего в вывод ранее (значение не воспроизводится), и **подтверждение email** аккаунта GitHub (из-за него `git push` тега был отклонён 403).
-2. **Подпись кода** (Windows Authenticode/EV, Apple Developer ID + notarization, Linux signing) — требуются сертификаты/аккаунты.
-3. **ОС-инсталляторы** (MSI/NSIS, dmg/pkg, deb/AppImage) и **автообновление** — отдельный упаковочный/подписной пайплайн.
-4. **Примечание:** новые правки post-1.1.0 в `main` (`09a70dc`, `99a30b3` и docs-коммиты) не входят в тег `v1.1.0`; опубликованные архивы `v1.1.0` собраны из тега `047317c`. macOS runner GitHub Actions периодически ставит jobs в очередь на несколько минут, но сборка и smoke на macOS проходят.
+2. **Подпись кода** (Windows Authenticode/EV, Apple Developer ID + notarization, Linux signing) — требуются сертификаты/аккаунты; установщики пока unsigned.
+3. **Полноценное фоновое автообновление внутри приложения** — portable updater (`update.ps1`/`update.sh`) требует ручного запуска; для silent/self-update нужны подписанные артефакты, канал обновлений и политика отката.
+4. **Примечание:** новые правки post-1.1.0 в `main` (`09a70dc`, `99a30b3` и последующие) не входят в тег `v1.1.0`; архивы `v1.1.0` собраны из тега `047317c`. macOS runner GitHub Actions периодически ставит jobs в очередь на несколько минут, но сборка и smoke на macOS проходят.
