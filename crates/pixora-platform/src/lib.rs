@@ -13,7 +13,8 @@
 //!   whose default owner is the Administrators group, the built-in
 //!   Administrators SID), and the DACL is set and verified through `icacls`
 //!   (protected DACL with a single FullControl ACE for the current user SID,
-//!   resolved via `whoami`).
+//!   resolved via `whoami`). Helper processes are spawned with
+//!   `CREATE_NO_WINDOW` so GUI applications never flash console windows.
 
 #![forbid(unsafe_code)]
 
@@ -149,6 +150,15 @@ mod platform {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     static IDENTITY: OnceLock<Result<(String, String), String>> = OnceLock::new();
+    /// Windows process creation flag: do not allocate a console window for the
+    /// short-lived `whoami`/`icacls`/`cmd`/PowerShell helper processes.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    fn hidden_command(program: impl AsRef<OsStr>) -> Command {
+        let mut command = Command::new(program);
+        command.creation_flags(CREATE_NO_WINDOW);
+        command
+    }
 
     fn system_executable(relative: &[&str], fallback: &str) -> PathBuf {
         if let Some(root) = std::env::var_os("SystemRoot") {
@@ -209,7 +219,7 @@ mod platform {
 
     fn current_identity() -> io::Result<(String, String)> {
         let loaded = IDENTITY.get_or_init(|| {
-            let output = Command::new(whoami_executable())
+            let output = hidden_command(whoami_executable())
                 .args(["/user", "/fo", "csv", "/nh"])
                 .output()
                 .map_err(|error| format!("cannot determine current Windows user identity: {error}"))?;
@@ -236,7 +246,7 @@ mod platform {
     fn run_icacls(path: &Path, grant_suffix: &str) -> io::Result<()> {
         let (_, sid) = current_identity()?;
         let grant = format!("*{sid}:{grant_suffix}");
-        let output = Command::new(icacls_executable())
+        let output = hidden_command(icacls_executable())
             .arg(path)
             .arg("/inheritance:r")
             .arg("/grant:r")
@@ -273,7 +283,7 @@ mod platform {
 
     fn owner_sid_via_powershell(path: &Path) -> io::Result<String> {
         const SCRIPT: &str = "$ErrorActionPreference = 'Stop'\n$acl = Get-Acl -LiteralPath $env:PIXORA_PRIVATE_FS_PATH\n$owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])\nWrite-Output $owner.Value\n";
-        let output = Command::new(powershell_executable())
+        let output = hidden_command(powershell_executable())
             .args([
                 "-NoProfile",
                 "-NonInteractive",
@@ -308,7 +318,7 @@ mod platform {
             .and_then(OsStr::to_str)
             .ok_or_else(|| usage_error(format!("path {} has no valid name", path.display())))?
             .to_string();
-        let mut command = Command::new(cmd_executable());
+        let mut command = hidden_command(cmd_executable());
         command.arg("/u").arg("/d").arg("/c");
         if is_dir {
             let parent = match path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
@@ -370,7 +380,7 @@ mod platform {
             .unwrap_or(0);
         let dump_path =
             std::env::temp_dir().join(format!("pixora-acl-{}-{counter}-{stamp}.tmp", std::process::id()));
-        let output = Command::new(icacls_executable())
+        let output = hidden_command(icacls_executable())
             .arg(path)
             .arg("/save")
             .arg(&dump_path)

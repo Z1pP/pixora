@@ -41,6 +41,7 @@
 | Release 1.1.0 | Creative Studio UI, UX Polish, версия 1.1.0, README с реальными скриншотами, обновлённая упаковка бандла | **Опубликован** (GitHub Release `v1.1.0`, Windows-архив) | [RELEASE_NOTES_v1.1.0.md](RELEASE_NOTES_v1.1.0.md), [screenshots/](screenshots/) |
 | Post-1.1.0 readiness | Accessibility-режим, разделение SPA на ассеты, интерактивный native E2E, пороги производительности в CI, publish-job в release workflow | **Завершён** (внешние блокеры: подпись/автообновление, ротация токена/email) | [POST_1_1_0_READINESS_REPORT.md](POST_1_1_0_READINESS_REPORT.md) |
 | Readiness Round 2 | CSP/security headers, общий rate limit attached RPC, recovery history (5 ревизий) + autosave, импорт GIF, WCAG AA контраст по умолчанию, 8 SPA-модулей + JS-линтер, release-пороги B10/B12 | **Завершён** (внешние блокеры: подпись/нотаризация, silent auto-update, токен/email) | [READINESS_ROUND_2_REPORT.md](READINESS_ROUND_2_REPORT.md) |
+| Release 1.1.1 | Исправление консольных окон при запуске (`CREATE_NO_WINDOW` для helper-процессов `pixora-platform`) + Readiness Round 2, установщики и checksums | **Опубликован** (GitHub Release `v1.1.1`, unsigned) | [RELEASE_NOTES_v1.1.1.md](RELEASE_NOTES_v1.1.1.md) |
 
 ---
 

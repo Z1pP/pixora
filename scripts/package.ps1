@@ -73,7 +73,8 @@ try {
     if (Test-Path -LiteralPath $postReport) { Copy-Item $postReport $bundle }
     $round2Report = Join-Path $root "Documentation\Implementation\READINESS_ROUND_2_REPORT.md"
     if (Test-Path -LiteralPath $round2Report) { Copy-Item $round2Report $bundle }
-    Copy-Item (Join-Path $root "Documentation\Implementation\RELEASE_NOTES_v1.1.0.md") $bundle
+    Get-ChildItem -LiteralPath (Join-Path $root "Documentation\Implementation") -Filter "RELEASE_NOTES_v*.md" |
+        ForEach-Object { Copy-Item $_.FullName $bundle }
     if (Test-Path (Join-Path $root "scripts\update.ps1")) { Copy-Item (Join-Path $root "scripts\update.ps1") $bundle }
     if (Test-Path (Join-Path $root "scripts\update.sh")) { Copy-Item (Join-Path $root "scripts\update.sh") $bundle }
     # Keep screenshots at the README-relative path so images resolve inside the bundle too.
