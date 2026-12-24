@@ -53,7 +53,7 @@
 ### 1.5 Release workflow
 
 - В `.github/workflows/release.yml` добавлены явные `permissions: contents: read`, `timeout-minutes: 45` для матрицы упаковки и job `publish GitHub Release assets` (только для тегов `v*`): скачивает все три артефакта, создаёт release при отсутствии, загружает `*.zip`, `*.tar.gz` и `release-archives.sha256` через `gh release upload --clobber`.
-- **Важно:** причина `startup_failure` runs #2–#5 на GitHub Actions не подтверждена и не исправлена этим изменением: workflow-файл до правки совпадал с успешным run #1, права Actions включены, GitHub Status — operational, но новые запуски падали с 0 jobs, а run #4 остался в `queued`. Требуется проверка запуска после мержа/со стороны аккаунта GitHub Actions.
+- **Важно:** причина `startup_failure` runs #2–#5 на GitHub Actions не подтверждена; после мержа PR #18 (`09a70dc`) и повторного `workflow_dispatch` на теге `v1.1.0` workflow запустился (run #6): Ubuntu и Windows jobs успешно собрали архивы, но macOS job остаётся в очереди `queued` (как и macOS jobs в CI #105, #108–#110 — проблема доступности macOS runner’а GitHub). Из run #6 скачаны и проверены артефакты: Linux-бандл `pixora-1.1.0-linux-x86_64.tar.gz` (31/31 checksum’ов совпали) и Windows-бандл; Linux-архив и `release-archives.sha256` прикреплены к GitHub Release `v1.1.0`. macOS-архив будет добавлен, когда macOS runner назначится (workflow #6 остаётся активным).
 
 ## 2. Проверки
 
@@ -68,4 +68,4 @@
 1. **Ротация GitHub PAT**, случайно попавшего в вывод ранее (значение не воспроизводится), и **подтверждение email** аккаунта GitHub (из-за него `git push` тега был отклонён 403).
 2. **Подпись кода** (Windows Authenticode/EV, Apple Developer ID + notarization, Linux signing) — требуются сертификаты/аккаунты.
 3. **ОС-инсталляторы** (MSI/NSIS, dmg/pkg, deb/AppImage) и **автообновление** — отдельный упаковочный/подписной пайплайн.
-4. **GitHub Actions `startup_failure` / macOS runner** — внешняя проблема аккаунта/инфраструктуры; после её снятия нужно перезапустить `Release bundle` и приложить Linux/macOS-архивы `v1.1.0` (Windows-архив уже опубликован; новые правки в `main` не входят в тег `v1.1.0`).
+4. **macOS runner GitHub Actions** — macOS job сборки `v1.1.0` (run #6) и macOS jobs CI остаются в `queued` без назначенного runner’а; после назначения runner’а артефакт `pixora-1.1.0-macos-*.tar.gz` нужно скачать из run #6 и приложить к GitHub Release `v1.1.0` (Windows- и Linux-архивы уже опубликованы; новые правки в `main` не входят в тег `v1.1.0`).
