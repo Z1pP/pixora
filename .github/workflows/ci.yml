@@ -37,15 +37,22 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: UI assets lint
+        run: node scripts/check-ui.mjs
+
       - name: Clippy (warnings are errors)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Tests (workspace, all targets)
         run: cargo test --workspace --all-targets --locked
 
-      - name: Performance thresholds (B10/B12)
+      - name: Performance thresholds (B10/B12, debug)
         if: runner.os == 'Linux'
         run: cargo test --locked -p pixora-desktop --test p8_benchmarks -- --ignored --nocapture
+
+      - name: Performance thresholds (B10/B12, release)
+        if: runner.os == 'Linux'
+        run: cargo test --release --locked -p pixora-desktop --test p8_benchmarks -- --ignored --nocapture
 
       - name: Build native window binary
         run: cargo build --locked -p pixora-adapter-native

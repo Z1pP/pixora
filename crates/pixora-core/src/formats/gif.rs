@@ -1102,6 +1102,15 @@ fn read_sub_blocks(bytes: &[u8], pos: &mut usize) -> CoreResult<Vec<u8>> {
 
 /// Minimal GIF parser/decoder used by tests and export verification.
 pub fn parse_gif(bytes: &[u8], max_pixels: usize) -> CoreResult<DecodedGif> {
+    parse_gif_with_limits(bytes, max_pixels, usize::MAX)
+}
+
+/// GIF parser/decoder with explicit canvas pixel and frame-count bounds.
+///
+/// Supports GIF87a/GIF89a, global and local color tables, transparency,
+/// interlaced frames, frame rectangles, and disposal methods 0–3 through
+/// [`DecodedGif::frame_rgba`].
+pub fn parse_gif_with_limits(bytes: &[u8], max_pixels: usize, max_frames: usize) -> CoreResult<DecodedGif> {
     let corrupt = |message: &str| CoreError::new(ErrorCode::FormatCorrupt, message.to_string());
     if bytes.len() < 13 || (&bytes[0..6] != b"GIF89a" && &bytes[0..6] != b"GIF87a") {
         return Err(corrupt("Invalid GIF signature"));
@@ -1201,12 +1210,49 @@ pub fn parse_gif(bytes: &[u8], max_pixels: usize) -> CoreResult<DecodedGif> {
                     palette = data.as_chunks::<3>().0.to_vec();
                     pos = end;
                 }
+                if fw == 0 || fh == 0 {
+                    return Err(corrupt("GIF frame has zero dimensions"));
+                }
+                let frame_pixels = fw
+                    .checked_mul(fh)
+                    .ok_or_else(|| corrupt("GIF frame dimensions overflow"))?;
+                if frame_pixels > max_pixels {
+                    return Err(CoreError::new(
+                        ErrorCode::LimitExceeded,
+                        "GIF frame dimensions exceed limit",
+                    ));
+                }
+                if frames.len() >= max_frames {
+                    return Err(CoreError::new(
+                        ErrorCode::LimitExceeded,
+                        "GIF frame count exceeds limit",
+                    ));
+                }
                 let Some(&min_code_size) = bytes.get(pos) else {
                     return Err(corrupt("Missing GIF LZW min code size"));
                 };
                 pos += 1;
                 let lzw = read_sub_blocks(bytes, &mut pos)?;
-                let frame_indices = lzw_decode(&lzw, min_code_size, fw * fh)?;
+                let decoded_rows = lzw_decode(&lzw, min_code_size, frame_pixels)?;
+                let frame_indices = if img_packed & 0x40 != 0 {
+                    // GIF interlacing stores rows in four passes: 0/8, 4/8,
+                    // 2/4, 1/2.
+                    let mut reordered = vec![0u8; frame_pixels];
+                    let mut source_row = 0usize;
+                    for (start, step) in [(0usize, 8usize), (4, 8), (2, 4), (1, 2)] {
+                        let mut row = start;
+                        while row < fh {
+                            let src = source_row * fw;
+                            let dst = row * fw;
+                            reordered[dst..dst + fw].copy_from_slice(&decoded_rows[src..src + fw]);
+                            source_row += 1;
+                            row += step;
+                        }
+                    }
+                    reordered
+                } else {
+                    decoded_rows
+                };
                 let mut indices = vec![0u8; pixel_count];
                 for row in 0..fh {
                     for col in 0..fw {
@@ -1247,4 +1293,54 @@ pub fn parse_gif(bytes: &[u8], max_pixels: usize) -> CoreResult<DecodedGif> {
         loop_count,
         frames,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interlaced_gif_rows_are_reordered() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"GIF89a");
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&5u16.to_le_bytes());
+        bytes.extend_from_slice(&[0x80, 0, 0]); // global palette, 2 colors
+        bytes.extend_from_slice(&[0, 0, 0, 255, 255, 255]);
+        // Interlaced row order for height 5: rows 0, 4, 2, 1, 3.
+        let row_for_y = |y: usize| -> [u8; 2] {
+            if y.is_multiple_of(2) {
+                [0, 1]
+            } else {
+                [1, 0]
+            }
+        };
+        let mut interlaced_indices = Vec::new();
+        for y in [0usize, 4, 2, 1, 3] {
+            interlaced_indices.extend_from_slice(&row_for_y(y));
+        }
+        bytes.extend_from_slice(&[0x2C, 0, 0, 0, 0, 2, 0, 5, 0, 0x40]);
+        bytes.push(2);
+        let lzw = lzw_encode(&interlaced_indices, 2);
+        write_sub_blocks(&mut bytes, &lzw);
+        bytes.push(0x3B);
+        let parsed = parse_gif_with_limits(&bytes, 100, 10).expect("parse interlaced gif");
+        assert_eq!(parsed.frames.len(), 1);
+        let rgba = parsed.frame_rgba(0);
+        for y in 0..5 {
+            let left = &rgba[(y * 2) * 4..(y * 2) * 4 + 4];
+            let right = &rgba[(y * 2 + 1) * 4..(y * 2 + 1) * 4 + 4];
+            if y.is_multiple_of(2) {
+                assert_eq!(left, &[0, 0, 0, 255]);
+                assert_eq!(right, &[255, 255, 255, 255]);
+            } else {
+                assert_eq!(left, &[255, 255, 255, 255]);
+                assert_eq!(right, &[0, 0, 0, 255]);
+            }
+        }
+        let limited = parse_gif_with_limits(&bytes, 10, 1).expect("one frame allowed");
+        assert_eq!(limited.frames.len(), 1);
+        let too_many_frames = parse_gif_with_limits(&bytes, 100, 0).expect_err("frame cap");
+        assert_eq!(too_many_frames.code, ErrorCode::LimitExceeded);
+    }
 }

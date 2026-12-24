@@ -19,6 +19,7 @@ function Invoke-Step {
 }
 
 Invoke-Step "cargo fmt --check" { cargo fmt --all -- --check }
+Invoke-Step "UI assets lint" { node scripts/check-ui.mjs }
 Invoke-Step "cargo clippy -D warnings" { cargo clippy --workspace --all-targets -- -D warnings }
 Invoke-Step "cargo test" { cargo test --workspace --all-targets --locked }
 Invoke-Step "cargo doc" { cargo doc --workspace --no-deps --locked }

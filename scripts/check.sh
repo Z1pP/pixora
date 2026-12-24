@@ -5,6 +5,9 @@ set -eu
 echo "==> cargo fmt --check"
 cargo fmt --all -- --check
 
+echo "==> UI assets lint"
+node scripts/check-ui.mjs
+
 echo "==> cargo clippy -D warnings"
 cargo clippy --workspace --all-targets -- -D warnings
 

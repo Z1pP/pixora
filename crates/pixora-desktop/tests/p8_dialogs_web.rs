@@ -63,6 +63,20 @@ fn web_shell_security_headers_spa_and_error_statuses() {
     assert_eq!(root.header("Content-Type"), Some("text/html; charset=utf-8"));
     assert_eq!(root.header("Cache-Control"), Some("no-store"));
     assert_eq!(root.header("X-Content-Type-Options"), Some("nosniff"));
+    assert_eq!(root.header("X-Frame-Options"), Some("DENY"));
+    assert_eq!(root.header("Referrer-Policy"), Some("no-referrer"));
+    assert_eq!(root.header("Cross-Origin-Opener-Policy"), Some("same-origin"));
+    assert_eq!(root.header("Cross-Origin-Resource-Policy"), Some("same-origin"));
+    assert_eq!(
+        root.header("Permissions-Policy"),
+        Some("camera=(), microphone=(), geolocation=()")
+    );
+    let csp = root.header("Content-Security-Policy").unwrap_or("");
+    assert!(csp.contains("default-src 'self'"));
+    assert!(csp.contains("script-src 'self'"));
+    assert!(!csp.contains("script-src 'self' 'unsafe-inline'"));
+    assert!(csp.contains("object-src 'none'"));
+    assert!(csp.contains("frame-ancestors 'none'"));
     assert!(root.header("Access-Control-Allow-Origin").is_none());
     let html = root.body_text();
     assert!(html.contains("<!doctype html>"));

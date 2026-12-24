@@ -285,6 +285,168 @@ fn recovery_journal_snapshots_restores_discards_and_cleans_up() {
 }
 
 #[test]
+fn recovery_journal_keeps_bounded_history_and_restores_archived_revisions() {
+    let ws = TempWorkspace::new("p9-recovery-history");
+    let journal = ws.path("recovery");
+    let mut t = test_app();
+    t.app
+        .enable_recovery_journal(journal.clone())
+        .expect("enable recovery journal");
+    let created = assert_ok(&call(
+        &mut t.app,
+        "create_document",
+        obj(vec![
+            ("width", 8.into()),
+            ("height", 8.into()),
+            ("color_mode", "rgba".into()),
+            ("name", "History Test".into()),
+        ]),
+        &ui(),
+    ))
+    .clone();
+    let doc = s(&created, "document_id").to_string();
+
+    // Revision 2..=5: each edit archives the previous primary snapshot.
+    assert_ok(&draw(&mut t, &doc, 0, 0, "#FF0000"));
+    assert_ok(&draw(&mut t, &doc, 1, 0, "#00FF00"));
+    assert_ok(&draw(&mut t, &doc, 2, 0, "#0000FF"));
+    assert_ok(&draw(&mut t, &doc, 3, 0, "#FFFF00"));
+    let entries = recovery_entries(&mut t);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(n(&entries[0], "revision"), 5);
+    let history = entries[0]
+        .get("history")
+        .and_then(JsonValue::as_array)
+        .expect("history array")
+        .to_vec();
+    let revisions: Vec<i64> = history.iter().map(|item| n(item, "revision")).collect();
+    assert_eq!(revisions, vec![4, 3, 2], "history newest first");
+    assert!(history.iter().all(|item| s(item, "entry_id") == doc));
+    assert!(history.iter().all(|item| n(item, "bytes") > 0));
+    assert!(!journal.join("history").join(&doc).join("1.pixora").exists());
+
+    // Restoring an archived revision yields the pixels and fresh unsaved doc.
+    let restored = assert_ok(&call(
+        &mut t.app,
+        "recovery_restore",
+        obj(vec![("entry_id", doc.clone().into()), ("revision", 2.into())]),
+        &ui(),
+    ))
+    .clone();
+    assert!(b(&restored, "recovered"));
+    assert_eq!(n(&restored, "recovery_revision"), 2);
+    let restored_doc = s(&restored, "document_id").to_string();
+    let red = assert_ok(&call(
+        &mut t.app,
+        "get_pixel",
+        obj(vec![
+            ("document_id", restored_doc.clone().into()),
+            ("x", 0.into()),
+            ("y", 0.into()),
+        ]),
+        &ui(),
+    ))
+    .clone();
+    assert_eq!(s(&red, "pixel.color.hex"), "#FF0000");
+    let green = assert_ok(&call(
+        &mut t.app,
+        "get_pixel",
+        obj(vec![
+            ("document_id", restored_doc.clone().into()),
+            ("x", 1.into()),
+            ("y", 0.into()),
+        ]),
+        &ui(),
+    ))
+    .clone();
+    assert_ne!(
+        s(&green, "pixel.color.hex"),
+        "#00FF00",
+        "revision 2 predates the green pixel"
+    );
+    // Restoring consumes the old entry and all of its history.
+    assert!(!journal.join("history").join(&doc).exists());
+
+    // Rebuild history on the newly restored document and verify pruning and
+    // single-revision discard.
+    let doc = restored_doc;
+    for step in 0..10i64 {
+        assert_ok(&draw(&mut t, &doc, step % 8, 2, "#ABCDEF"));
+    }
+    let entries = recovery_entries(&mut t);
+    let history = entries[0]
+        .get("history")
+        .and_then(JsonValue::as_array)
+        .expect("history array")
+        .to_vec();
+    assert_eq!(history.len(), 5, "history is bounded");
+    assert!(history.iter().all(|item| s(item, "title") == "History Test"));
+    let newest_history_rev = n(&history[0], "revision");
+    let discarded = assert_ok(&call(
+        &mut t.app,
+        "recovery_discard",
+        obj(vec![
+            ("entry_id", doc.clone().into()),
+            ("revision", newest_history_rev.into()),
+        ]),
+        &ui(),
+    ))
+    .clone();
+    assert!(b(&discarded, "discarded"));
+    assert_eq!(n(&discarded, "revision"), newest_history_rev);
+    let entries = recovery_entries(&mut t);
+    let history = entries[0]
+        .get("history")
+        .and_then(JsonValue::as_array)
+        .expect("history array")
+        .to_vec();
+    assert_eq!(history.len(), 4);
+    assert!(history
+        .iter()
+        .all(|item| n(item, "revision") != newest_history_rev));
+    let missing = call(
+        &mut t.app,
+        "recovery_restore",
+        obj(vec![("entry_id", doc.clone().into()), ("revision", 999.into())]),
+        &ui(),
+    );
+    assert_eq!(
+        missing
+            .get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(JsonValue::as_str),
+        Some("NOT_FOUND")
+    );
+    let invalid = call(
+        &mut t.app,
+        "recovery_restore",
+        obj(vec![("entry_id", doc.clone().into()), ("revision", 0.into())]),
+        &ui(),
+    );
+    assert_eq!(
+        invalid
+            .get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(JsonValue::as_str),
+        Some("INVALID_ARGUMENT")
+    );
+
+    // Saving removes the primary snapshot and the whole history directory.
+    t.app.set_workspace_root(ws.root()).expect("workspace root");
+    assert_ok(&call(
+        &mut t.app,
+        "save_document",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("path", "history.pixora".into()),
+        ]),
+        &ui(),
+    ));
+    assert!(recovery_entries(&mut t).is_empty());
+    assert!(!journal.join("history").join(&doc).exists());
+}
+
+#[test]
 fn recovery_list_is_empty_when_journal_disabled() {
     let mut t = test_app();
     assert_eq!(t.app.recovery_journal_dir(), None);

@@ -1399,17 +1399,17 @@ pub fn catalog() -> Vec<ToolDef> {
     tools.push(ToolDef {
         name: "open_document",
         title: "Open document",
-        description: "Open/import a file from an allowed workspace root as a new document (.pixora, PNG or ASE/ASEPRITE; format auto-detected or explicit). Recovery options (allow_partial/recover_partial) require confirmation under the configured policy. Requires scope documents:create.",
+        description: "Open/import a file from an allowed workspace root as a new document (.pixora, PNG, animated GIF or ASE/ASEPRITE; format auto-detected or explicit). Recovery options (allow_partial/recover_partial) require confirmation under the configured policy. Requires scope documents:create.",
         input_schema: input_schema(
             vec![
                 ("path", p_path("Relative path inside an allowed workspace root (absolute paths and traversal are rejected).")),
                 ("root_id", p_str_range(1, 64, "Allowed workspace root identifier when several exist; defaults to the only/primary root.")),
-                ("format", with_default(p_enum(&["auto", "pixora", "png", "aseprite"], "Input format; auto detects by signature and extension."), "auto".into())),
+                ("format", with_default(p_enum(&["auto", "pixora", "png", "gif", "aseprite"], "Input format; auto detects by signature and extension."), "auto".into())),
                 (
                     "options",
                     JsonValue::object([
                         ("type", "object".into()),
-                        ("description", "Format adapter options (ASE: keep_groups, import_tilemaps, preserve_indexed, allow_partial; PNG: preserve_indexed; .pixora: recover_partial). Unknown keys are rejected with INVALID_ARGUMENT.".into()),
+                        ("description", "Format adapter options (ASE: keep_groups, import_tilemaps, preserve_indexed, allow_partial; PNG: preserve_indexed; .pixora: recover_partial; GIF import has no extra options and imports composited RGBA8 frames). Unknown keys are rejected with INVALID_ARGUMENT.".into()),
                         ("additionalProperties", true.into()),
                     ]),
                 ),

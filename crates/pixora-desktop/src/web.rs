@@ -51,7 +51,9 @@ pub const APP_SCRIPTS: &[(&str, &str)] = &[
     ("/app-i18n.js", include_str!("app-i18n.js")),
     ("/app-core.js", include_str!("app-core.js")),
     ("/app-canvas.js", include_str!("app-canvas.js")),
-    ("/app-ui.js", include_str!("app-ui.js")),
+    ("/app-actions.js", include_str!("app-actions.js")),
+    ("/app-menus.js", include_str!("app-menus.js")),
+    ("/app-panels.js", include_str!("app-panels.js")),
     ("/app-dialogs.js", include_str!("app-dialogs.js")),
     ("/app-main.js", include_str!("app-main.js")),
 ];
@@ -65,7 +67,11 @@ pub const APP_JS: &str = concat!(
     "\n",
     include_str!("app-canvas.js"),
     "\n",
-    include_str!("app-ui.js"),
+    include_str!("app-actions.js"),
+    "\n",
+    include_str!("app-menus.js"),
+    "\n",
+    include_str!("app-panels.js"),
     "\n",
     include_str!("app-dialogs.js"),
     "\n",
@@ -231,6 +237,23 @@ fn is_loopback_origin(origin: &str) -> bool {
     !host_port.contains('/') && is_loopback_host(host_port)
 }
 
+/// Content Security Policy for the loopback SPA: scripts are served only from
+/// embedded same-origin `/app-*.js` files (no inline scripts), API calls stay
+/// same-origin, and images may use inline `data:` previews. Inline style
+/// attributes remain allowed because panel/dialog templates use them.
+pub const UI_CONTENT_SECURITY_POLICY: &str = concat!(
+    "default-src 'self'; ",
+    "script-src 'self'; ",
+    "style-src 'self' 'unsafe-inline'; ",
+    "img-src 'self' data:; ",
+    "connect-src 'self'; ",
+    "font-src 'self'; ",
+    "object-src 'none'; ",
+    "base-uri 'none'; ",
+    "form-action 'self'; ",
+    "frame-ancestors 'none'"
+);
+
 fn base_response(
     status: u16,
     reason: &'static str,
@@ -242,6 +265,24 @@ fn base_response(
         ("Content-Type".to_string(), content_type.to_string()),
         ("Cache-Control".to_string(), "no-store".to_string()),
         ("X-Content-Type-Options".to_string(), "nosniff".to_string()),
+        ("X-Frame-Options".to_string(), "DENY".to_string()),
+        ("Referrer-Policy".to_string(), "no-referrer".to_string()),
+        (
+            "Cross-Origin-Opener-Policy".to_string(),
+            "same-origin".to_string(),
+        ),
+        (
+            "Cross-Origin-Resource-Policy".to_string(),
+            "same-origin".to_string(),
+        ),
+        (
+            "Permissions-Policy".to_string(),
+            "camera=(), microphone=(), geolocation=()".to_string(),
+        ),
+        (
+            "Content-Security-Policy".to_string(),
+            UI_CONTENT_SECURITY_POLICY.to_string(),
+        ),
     ];
     headers.extend(extra);
     headers.push(("Content-Length".to_string(), body.len().to_string()));

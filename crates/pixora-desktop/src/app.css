@@ -12,14 +12,14 @@
   --bg-input: #141720;
   --text-primary: #F1F2F6;
   --text-secondary: #969EAF;
-  --text-muted: #687184;
+  --text-muted: #9099AD;
   --accent: #9875F5;
   --accent-hover: #AA8BFF;
   --accent-pressed: #8562E6;
   --accent-soft: rgba(152, 117, 245, .14);
   --accent-softer: rgba(152, 117, 245, .08);
   --accent-border: rgba(152, 117, 245, .55);
-  --accent-fg: #FFFFFF;
+  --accent-fg: #0E0A1A;
   --success: #43C995;
   --warning: #E9B65D;
   --error: #EF6877;
@@ -67,13 +67,13 @@ html[data-theme="light"] {
   --bg-input: #F7F8FB;
   --text-primary: #171A22;
   --text-secondary: #586174;
-  --text-muted: #7C8597;
-  --accent: #7652E8;
-  --accent-hover: #8A6BF0;
-  --accent-pressed: #6643D8;
-  --accent-soft: rgba(118, 82, 232, .12);
-  --accent-softer: rgba(118, 82, 232, .07);
-  --accent-border: rgba(118, 82, 232, .5);
+  --text-muted: #5F687A;
+  --accent: #6C4ADF;
+  --accent-hover: #7652E8;
+  --accent-pressed: #5E3DCB;
+  --accent-soft: rgba(108, 74, 223, .12);
+  --accent-softer: rgba(108, 74, 223, .07);
+  --accent-border: rgba(108, 74, 223, .5);
   --border: #D6DAE4;
   --border-soft: #E4E7EE;
   --border-strong: #C4CAD8;
@@ -223,11 +223,11 @@ mark { background: color-mix(in srgb, var(--accent) 42%, transparent); color: va
 .cmdk-trigger span { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; }
 .cmdk-trigger kbd { background: transparent; border-color: transparent; padding: 0; color: var(--text-muted); font-size: .625rem; }
 .ab-ai {
-  height: 30px; min-height: 30px; padding: 0 11px 0 9px; gap: 6px; border-radius: var(--radius-sm); font-size: .72rem; font-weight: 650; color: #fff; border-color: transparent;
-  background: linear-gradient(135deg, #9B7AF8 0%, #8360EA 100%); box-shadow: 0 4px 14px rgba(152, 117, 245, .3), inset 0 1px 0 rgba(255, 255, 255, .2);
+  height: 30px; min-height: 30px; padding: 0 11px 0 9px; gap: 6px; border-radius: var(--radius-sm); font-size: .72rem; font-weight: 650; color: #0E0A1A; border-color: transparent;
+  background: linear-gradient(135deg, #B29AFF 0%, #9273F3 100%); box-shadow: 0 4px 14px rgba(152, 117, 245, .3), inset 0 1px 0 rgba(255, 255, 255, .2);
 }
-.ab-ai:hover:not(:disabled) { background: linear-gradient(135deg, #AB8DFF 0%, #9273F3 100%); border-color: transparent; }
-.ab-ai.active { background: linear-gradient(135deg, #8C69F0 0%, #7652E0 100%); border-color: transparent; box-shadow: 0 3px 12px rgba(152, 117, 245, .3); }
+.ab-ai:hover:not(:disabled) { background: linear-gradient(135deg, #C0ABFF 0%, #A285FF 100%); border-color: transparent; }
+.ab-ai.active { background: linear-gradient(135deg, #A98FF8 0%, #8A69F0 100%); border-color: transparent; box-shadow: 0 3px 12px rgba(152, 117, 245, .3); }
 .ab-ai .ico { width: 14px; height: 14px; }
 
 /* ---------- Document tabs + workspace switch ---------- */

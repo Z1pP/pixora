@@ -64,6 +64,10 @@ pub const DEFAULT_WRITE_TIMEOUT_MS: u64 = 10_000;
 pub const DEFAULT_MAX_QUEUE_WAIT_MS: u64 = 30_000;
 /// Default maximum serialized response line (64 MiB, matching the MCP client).
 pub const DEFAULT_MAX_RESPONSE_LINE_BYTES: usize = 64 * 1024 * 1024;
+/// Default shared request budget across all attached clients per window.
+pub const DEFAULT_RATE_LIMIT_REQUESTS: usize = 600;
+/// Default shared rate-limit window for attached clients.
+pub const DEFAULT_RATE_LIMIT_WINDOW_MS: u64 = 10_000;
 const ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const READ_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const BUSY_RETRY_AFTER_MS: u64 = 25;
@@ -89,6 +93,10 @@ pub struct AttachedHostConfig {
     pub max_queue_wait: Duration,
     /// Maximum serialized response line size.
     pub max_response_line_bytes: usize,
+    /// Shared authenticated request budget across all connections per window.
+    pub rate_limit_requests: usize,
+    /// Shared rate-limit window duration.
+    pub rate_limit_window: Duration,
 }
 
 impl Default for AttachedHostConfig {
@@ -102,6 +110,8 @@ impl Default for AttachedHostConfig {
             write_timeout: Duration::from_millis(DEFAULT_WRITE_TIMEOUT_MS),
             max_queue_wait: Duration::from_millis(DEFAULT_MAX_QUEUE_WAIT_MS),
             max_response_line_bytes: DEFAULT_MAX_RESPONSE_LINE_BYTES,
+            rate_limit_requests: DEFAULT_RATE_LIMIT_REQUESTS,
+            rate_limit_window: Duration::from_millis(DEFAULT_RATE_LIMIT_WINDOW_MS),
         }
     }
 }
@@ -118,6 +128,8 @@ impl AttachedHostConfig {
         self.write_timeout = self.write_timeout.max(Duration::from_millis(1));
         self.max_queue_wait = self.max_queue_wait.max(Duration::from_millis(1));
         self.max_response_line_bytes = self.max_response_line_bytes.max(MIN_RESPONSE_LINE_BYTES);
+        self.rate_limit_requests = self.rate_limit_requests.max(1);
+        self.rate_limit_window = self.rate_limit_window.max(Duration::from_millis(1));
         self
     }
 }
@@ -258,9 +270,50 @@ struct HostRuntime {
     capabilities: Arc<BTreeMap<String, AttachedCapability>>,
     registry: Arc<ConnectionRegistry>,
     pool: Arc<WorkerPool>,
+    rate_limiter: RateLimiter,
     config: Arc<AttachedHostConfig>,
     stop: Arc<AtomicBool>,
     connection_handles: Mutex<Vec<JoinHandle<()>>>,
+}
+
+/// Shared fixed-window request limiter across all attached client connections.
+struct RateLimiter {
+    state: Mutex<RateWindow>,
+}
+
+struct RateWindow {
+    started: Instant,
+    used: usize,
+}
+
+impl RateLimiter {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(RateWindow {
+                started: Instant::now(),
+                used: 0,
+            }),
+        }
+    }
+
+    /// Consumes one unit from the shared window, or returns the remaining
+    /// window time in milliseconds (at least 1) when the budget is exhausted.
+    fn try_acquire(&self, limit: usize, window: Duration) -> Result<(), u64> {
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = Instant::now();
+        let elapsed = now.duration_since(state.started);
+        if elapsed >= window {
+            state.started = now;
+            state.used = 0;
+        }
+        if state.used >= limit {
+            let elapsed = now.duration_since(state.started);
+            let remaining = window.saturating_sub(elapsed).as_millis().max(1);
+            return Err(remaining.min(i64::MAX as u128) as u64);
+        }
+        state.used += 1;
+        Ok(())
+    }
 }
 
 struct ConnectionTable {
@@ -683,6 +736,7 @@ pub fn start_attached_host_with_config(
         capabilities: Arc::new(capabilities),
         registry,
         pool,
+        rate_limiter: RateLimiter::new(),
         config,
         stop: Arc::clone(&stop),
         connection_handles: Mutex::new(Vec::new()),
@@ -973,6 +1027,21 @@ fn handle_connection(stream: TcpStream, runtime: Arc<HostRuntime>) -> std::io::R
             break;
         };
         let capability = capability.clone();
+        if let Err(retry_after_ms) = runtime.rate_limiter.try_acquire(
+            runtime.config.rate_limit_requests,
+            runtime.config.rate_limit_window,
+        ) {
+            let response = transport_error_json(
+                id,
+                "RATE_LIMITED",
+                "Attached AppHost request rate limit exceeded",
+                true,
+                Some(retry_after_ms),
+                false,
+            );
+            let _ = write_transport_response(&writer, &response, max_line);
+            continue;
+        }
         let Some(permit) = try_acquire_in_flight(
             &runtime.pool.global_in_flight,
             &connection_in_flight,
@@ -1434,6 +1503,8 @@ mod tests {
             write_timeout: Duration::ZERO,
             max_queue_wait: Duration::ZERO,
             max_response_line_bytes: 0,
+            rate_limit_requests: 0,
+            rate_limit_window: Duration::ZERO,
         }
         .normalized();
         assert_eq!(config.max_connections, 1);
@@ -1444,6 +1515,8 @@ mod tests {
         assert_eq!(config.write_timeout, Duration::from_millis(1));
         assert_eq!(config.max_queue_wait, Duration::from_millis(1));
         assert_eq!(config.max_response_line_bytes, MIN_RESPONSE_LINE_BYTES);
+        assert_eq!(config.rate_limit_requests, 1);
+        assert_eq!(config.rate_limit_window, Duration::from_millis(1));
 
         let config = AttachedHostConfig {
             max_connections: 100,

@@ -41,6 +41,9 @@ cp Documentation/Implementation/UX_POLISH_VALIDATION_REPORT.md "$BUNDLE/"
 if [ -f Documentation/Implementation/POST_1_1_0_READINESS_REPORT.md ]; then
   cp Documentation/Implementation/POST_1_1_0_READINESS_REPORT.md "$BUNDLE/"
 fi
+if [ -f Documentation/Implementation/READINESS_ROUND_2_REPORT.md ]; then
+  cp Documentation/Implementation/READINESS_ROUND_2_REPORT.md "$BUNDLE/"
+fi
 cp Documentation/Implementation/RELEASE_NOTES_v1.1.0.md "$BUNDLE/"
 if [ -f scripts/update.ps1 ]; then cp scripts/update.ps1 "$BUNDLE/"; fi
 if [ -f scripts/update.sh ]; then cp scripts/update.sh "$BUNDLE/"; chmod +x "$BUNDLE/update.sh"; fi
