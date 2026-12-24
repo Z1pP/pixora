@@ -38,7 +38,9 @@ cp Documentation/Implementation/STAGE15_RELEASE_PIPELINE_REPORT.md "$BUNDLE/"
 cp Documentation/Implementation/STAGE15_RELEASE_PIPELINE_SPEC.md "$BUNDLE/"
 cp Documentation/Implementation/UI_REDESIGN_REPORT.md "$BUNDLE/"
 cp Documentation/Implementation/UX_POLISH_VALIDATION_REPORT.md "$BUNDLE/"
-cp Documentation/Implementation/POST_1_1_0_READINESS_REPORT.md "$BUNDLE/"
+if [ -f Documentation/Implementation/POST_1_1_0_READINESS_REPORT.md ]; then
+  cp Documentation/Implementation/POST_1_1_0_READINESS_REPORT.md "$BUNDLE/"
+fi
 cp Documentation/Implementation/RELEASE_NOTES_v1.1.0.md "$BUNDLE/"
 if [ -f scripts/update.ps1 ]; then cp scripts/update.ps1 "$BUNDLE/"; fi
 if [ -f scripts/update.sh ]; then cp scripts/update.sh "$BUNDLE/"; chmod +x "$BUNDLE/update.sh"; fi
@@ -106,7 +108,7 @@ Categories=Graphics;
 EOF
   DEB="$OUT_DIR/pixora-$VERSION-$OS-$ARCH.deb"
   rm -f "$DEB"
-  dpkg-deb --build --root-owner-group "$DEB_STAGE" "$DEB" >/dev/null
+  dpkg-deb -Zxz --build --root-owner-group "$DEB_STAGE" "$DEB" >/dev/null
   rm -rf "$DEB_STAGE"
   echo "Deb package:  $DEB"
 fi

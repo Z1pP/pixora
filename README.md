@@ -182,8 +182,11 @@ Documentation/
     ux-validation/             # скриншоты UX Polish & Product Validation
 scripts/
   check.ps1 / check.sh         # локальный эквивалент CI (fmt, clippy, tests, docs)
-  package.ps1 / package.sh     # release-сборка (pixora-desktop, pixora-adapter-native, pixora-mcp) и бандл dist/pixora-<version>-<os>-<arch>/ с SHA256SUMS.txt
+  package.ps1 / package.sh     # release-сборка и бандл dist/pixora-<version>-<os>-<arch>/ с SHA256SUMS.txt + опциональные установщики (NSIS .exe, .dmg, .deb)
+  update.ps1 / update.sh       # переносимый updater: проверка GitHub Releases, SHA-256 архивов/бандла, резервная копия и замена файлов
+packaging/windows/pixora.nsi   # NSIS-скрипт установщика Windows (per-user, ярлыки, uninstall)
 .github/workflows/ci.yml       # CI: fmt, clippy -D warnings, tests, docs (Linux/macOS/Windows)
+.github/workflows/release.yml  # Release bundle: упаковка на 3 ОС, установщики, публикация ассетов для тегов v*
 ```
 
 **Правило зависимостей:** `Adapters → Application → Core → базовые типы`; `pixora-core` не имеет зависимостей (ни внешних, ни от testkit/observability); `pixora-app` зависит только от `pixora-core` (dev — только `pixora-testkit`); `pixora-platform` — инфраструктурный крейт без зависимостей и `unsafe` (приватные файлы/каталоги ОС: `0700`/`0600`, Windows owner/DACL, symlink/reparse, атомарная запись); `pixora-mcp` зависит только от `pixora-app` + `pixora-observability` + `pixora-platform` (dev — только `pixora-testkit`, без прямого `pixora-core` и без файлового I/O в `src`; `std::net` разрешён только в `src/http.rs` (loopback Streamable HTTP) и `src/attached.rs` (loopback attached-клиент), `std::fs` — только в `src/attached.rs` для чтения приватного discovery-файла); `pixora-desktop` зависит только от `pixora-app` + `pixora-observability` + `pixora-platform` (dev — только `pixora-testkit`, без `pixora-core`/`pixora-mcp`, без внешних крейтов; `std::process::Command` разрешён только в `src/app_window.rs` для запуска локального Chromium в app-mode); `pixora-adapter-native` — единственный крейт с внешними зависимостями (`tao`, `wry`), зависит только от `pixora-app` + `pixora-desktop`, без `pixora-core`/`pixora-mcp`/`pixora-testkit` и с `#![forbid(unsafe_code)]`. Правило проверяется автоматически в `pixora-archtests` (12 тестов).
@@ -266,6 +269,24 @@ cargo run -p pixora-mcp -- --transport stdio --attach desktop-<pid>-<8hex>
 # POSIX shell → dist/pixora-<version>-<os>-<arch>/
 ./scripts/package.sh
 ```
+
+**Установщики и обновление (unsigned):**
+
+- `package.ps1` при наличии `makensis` (NSIS; release workflow ставит его автоматически) собирает `dist/Pixora-<version>-windows-<arch>-setup.exe`: установка per-user в `%LOCALAPPDATA%\Programs\Pixora`, ярлыки в меню Пуск и на рабочем столе, uninstaller и запись в «Установка и удаление программ». Флаг `-SkipInstaller` отключает шаг.
+- `package.sh` на Linux при наличии `dpkg-deb` собирает `dist/pixora-<version>-linux-<arch>.deb` (бинарники в `/usr/lib/pixora`, symlink’и в `/usr/bin`, `.desktop`-файл, `-Zxz`), на macOS при наличии `hdiutil` — `dist/pixora-<version>-darwin-<arch>.dmg` (бандл + ссылка на `/Applications`).
+- В бандл кладутся `update.ps1` и `update.sh`: проверяют последний GitHub Release, сверяют SHA-256 скачанного архива по `release-archives.sha256` и всех файлов по `SHA256SUMS.txt`, сохраняют старые бинарники в `.backup-<version>` и заменяют файлы бандла. Это переносимый updater по ручному запуску (не фоновая самообновляющаяся служба):
+
+```powershell
+.\update.ps1 -InstallDir .\pixora-1.1.0-windows-amd64 -CheckOnly
+.\update.ps1 -InstallDir .\pixora-1.1.0-windows-amd64
+```
+
+```sh
+./update.sh --dir ./pixora-1.1.0-linux-x86_64 --check
+./update.sh --dir ./pixora-1.1.0-linux-x86_64
+```
+
+Все установщики и архивы **unsigned** (без подписи кода): Windows SmartScreen/macOS Gatekeeper могут предупреждать; проверяйте `release-archives.sha256` и `SHA256SUMS.txt`.
 
 Локальный полный прогон:
 
@@ -454,7 +475,8 @@ cargo test -p pixora-desktop --all-targets --locked
 - **Интерактивный native E2E:** `pixora-desktop-native --smoke` создаёт документ 16×16 через диалог, рисует `filled_rectangle` через tool/pointer API и проверяет красные пиксели canvas в системном WebView (локально Windows WebView2 — `ok`; в CI прошли Windows и Linux Xvfb, macOS — при назначении runner’а).
 - **Пороги производительности:** `p8_benchmarks` проверяет debug-бюджеты медианы (300–600 мс) и запускается в Linux CI; локальные медианы 15–76 мс.
 - **Release workflow:** добавлены явные `permissions`, `timeout-minutes` и job `publish GitHub Release assets` для тегов `v*` (zip/tar.gz + `release-archives.sha256`). После мержа PR #18 и повторного запуска `Release bundle` (run #8) успешно собраны все три ОС; к GitHub Release `v1.1.0` прикреплены `pixora-1.1.0-windows-amd64.zip`, `pixora-1.1.0-linux-x86_64.tar.gz` (31/31 checksum’ов), `pixora-1.1.0-darwin-arm64.tar.gz` (31/31 checksum’ов) и `release-archives.sha256`. macOS job в CI (#110) также прошёл, включая интерактивный native `--smoke`.
-- **Проверки:** `scripts/check.ps1` — **All checks passed**; `p22_browser_smoke` проходит с accessibility-сценарием; `p8_benchmarks` 6/6 PASS; `pixora-adapter-native` unit 6 + native smoke `ok`. Подробности — [`POST_1_1_0_READINESS_REPORT.md`](Documentation/Implementation/POST_1_1_0_READINESS_REPORT.md).
+- **Установщики и portable updater:** `scripts/package.ps1` собирает NSIS-установщик Windows (`Pixora-<version>-windows-amd64-setup.exe`), `scripts/package.sh` — Linux `.deb` и macOS `.dmg`; в бандл добавлены `update.ps1`/`update.sh` (проверка последнего GitHub Release, проверка SHA-256 архива и `SHA256SUMS.txt`, backup и замена файлов). Все сборки unsigned; проверены в CI: run #11 (Windows NSIS, Ubuntu `.deb`), run #10 (macOS `.dmg`).
+- **Проверки:** `scripts/check.ps1` — **All checks passed**; `p22_browser_smoke` проходит с accessibility-сценарием; `p8_benchmarks` 6/6 PASS; `pixora-adapter-native` unit 6 + native smoke `ok`; локально проверены `update.ps1 -CheckOnly` (up to date) и `-Force` (загрузка, checksum, backup, замена). Подробности — [`POST_1_1_0_READINESS_REPORT.md`](Documentation/Implementation/POST_1_1_0_READINESS_REPORT.md).
 
 ### Раннее обновление интерфейса (post-1.0 UX refresh, до 1.1.0)
 
@@ -554,7 +576,7 @@ cargo test -p pixora-desktop --all-targets --locked
 
 - **Single-instance native:** `pixora-desktop-native` по умолчанию удерживает per-user OS advisory lock (`pixora_desktop::SingleInstanceLock`, std `File::try_lock`, stale-safe, без `unsafe`/внешних зависимостей); второй запуск печатает сообщение в stderr и выходит с кодом 0. Флаг `--allow-multiple` отключает lock; каталог lock-файла переопределяется `PIXORA_DESKTOP_SINGLE_INSTANCE_DIR` (по умолчанию `<temp>/pixora-desktop`).
 - **Упаковка:** `scripts/package.ps1`/`package.sh` включают `PRODUCT_READINESS_ASSESSMENT.md` в бандл; `P9_RELEASE_GUIDE.md` дополнен составом бандла, single-instance и `--allow-multiple`.
-- **Оценка готовности продукта:** [`PRODUCT_READINESS_ASSESSMENT.md`](Documentation/Implementation/PRODUCT_READINESS_ASSESSMENT.md) — актуальный вердикт **Release Candidate (8.8/10; локально 9/10, публичный GA 7.5/10)**, матрица по направлениям, закрытые post-1.0 Stages 1–15 + 1.1.0 + post-1.1.0 улучшения и оставшиеся внешние блокеры (подпись/инсталляторы/автообновление, ротация токена/подтверждение email).
+- **Оценка готовности продукта:** [`PRODUCT_READINESS_ASSESSMENT.md`](Documentation/Implementation/PRODUCT_READINESS_ASSESSMENT.md) — актуальный вердикт **Release Candidate (8.9/10; локально 9/10, публичный GA 8/10)**, матрица по направлениям, закрытые post-1.0 Stages 1–15 + 1.1.0 + post-1.1.0 улучшения (включая unsigned-установщики и portable updater) и оставшиеся внешние блокеры (подпись кода/нотаризация, фоновое автообновление, ротация токена/подтверждение email).
 - **Тесты:** 2 unit-теста `single_instance` (блокировка/повторный захват после drop, stale-safe, `write_pid`, независимые имена) + расширенный CLI-тест `pixora-adapter-native` (`--allow-multiple`).
 - **Проверки:** `scripts/check.ps1` — **All checks passed**; `cargo test --workspace --all-targets --locked` — **542 passed, 0 failed, 10 ignored** (86 сьютов); archtests **12/12**; отчёт — [`STAGE12_RELEASE_READINESS_REPORT.md`](Documentation/Implementation/STAGE12_RELEASE_READINESS_REPORT.md).
 
@@ -587,7 +609,7 @@ cargo test -p pixora-desktop --all-targets --locked
 
 - **P10:** нативное окно использует системный WebView (WebView2 Runtime на Windows — входит в Windows 10/11 с Edge; WKWebView на macOS; WebKitGTK на Linux), а не собственный GPU-UI (вариант C `IADR-0011` не реализовывался); Linux/macOS-рантайм нативного окна локально не проверялся (Windows-прогон + CI-сборка); release-бинарь `pixora-desktop-native.exe` на Windows собран как GUI-subsystem (без консольного окна при запуске из Проводника), с иконкой приложения, favicon и Save As с выбором пути; единый экземпляр — реализован в Stage 12 (`SingleInstanceLock`, `--allow-multiple`, `PIXORA_DESKTOP_SINGLE_INSTANCE_DIR`); сборка `pixora-adapter-native` требует crates.io (или кэша/вендоринга) и GTK/WebKitGTK-пакетов на Linux; `--app-window` требует установленный Chromium. См. [`IADR-0012`](Documentation/Implementation/adr/IADR-0012-p10-native-window-adapter.md) §3.
 - **AI Context hardening (Stage 7):** ручные бенчмарки измеряются в debug-профиле без CI-порогов; автоматизированный GUI E2E Desktop+браузер отсутствует (покрыты MCP stdio-бинарь, HTTP handler, attached RPC host и app two-phase, GUI-сценарий остаётся ручным из P9); live-уведомления `context_seq` без commit, фоновый UI-preview (Stage 4 §10.3) и post-1.0 кодеки остаются будущими направлениями.
-- **Release pipeline (Stage 15+):** `pixora-desktop-native --smoke` теперь интерактивный (New-диалог → рисование rectangle → проверка пикселей canvas в системном WebView), но не заменяет полный browser E2E (`p22_browser_smoke`); Linux smoke требует Xvfb и отключения compositing/DMABUF WebKitGTK; macOS smoke зависит от GUI-сессии runner’а; release workflow собирает бандлы на трёх ОС и для тегов `v*` публикует архивы в GitHub Release. Временные `startup_failure` runs #2–#5 и очередь macOS jobs прошли на повторных запусках: run #8 собрал Ubuntu/Windows/macOS, CI run #110 успешно прошёл все три ОС (включая native `--smoke`); к GitHub Release `v1.1.0` приложены Windows-, Linux- и macOS-архивы (31/31 checksum’ов) и `release-archives.sha256`; подпись кода, ОС-инсталляторы и автообновление остаются внешним пайплайном.
+- **Release pipeline (Stage 15+):** `pixora-desktop-native --smoke` теперь интерактивный (New-диалог → рисование rectangle → проверка пикселей canvas в системном WebView), но не заменяет полный browser E2E (`p22_browser_smoke`); Linux smoke требует Xvfb и отключения compositing/DMABUF WebKitGTK; macOS smoke зависит от GUI-сессии runner’а; release workflow собирает бандлы и установщики на трёх ОС и для тегов `v*` публикует архивы/установщики в GitHub Release. Временные `startup_failure` runs #2–#5 и очередь macOS jobs прошли на повторных запусках: run #8 собрал архивы Ubuntu/Windows/macOS, CI run #110 прошёл все три ОС (включая native `--smoke`); установщики (NSIS `.exe`, `.dmg`, `.deb`) проверены в CI run #10/#11. **Код-подпись** (Authenticode/Developer ID/notarization) остаётся внешним пайплайном; portable updater (`update.ps1`/`update.sh`) запускается вручную и не является фоновым автообновлением.
 - **Release readiness (Stage 14):** browser smoke требует установленный Chromium (Edge/Chrome/Chromium); без него тест пропускается. Системный WebView нативного окна в CI запускается шагом `--smoke` на Windows/Linux(Xvfb)/macOS (интерактивный сценарий), но локально проверен только на Windows (WebView2 `ok`). `dist/` не коммитится — бандл нужно пересобирать на релизной машине/CI; подпись и ОС-инсталляторы остаются внешним пайплайном. CDP-клиент в тесте минимальный (loopback smoke, не общего назначения).
 - **Форматы (Stage 13):** 16-битные PNG конвертируются в 8-бит (младшие 8 бит теряются, `PngDecoded.bit_depth` сохраняет 16); PNG writer не пишет 16-bit/Adam7; GIF `optimize_frames` по умолчанию выключен и отключается для всей анимации при переходах «непрозрачный → прозрачный»; импорт GIF отсутствует; дизеринг не адаптивен к палитре (фиксированные веса/сила); UI-контролы Dither/Optimize frames без браузерного E2E.
 - **Release readiness (Stage 12):** single-instance native не фокусирует уже открытое окно (второй процесс завершается); lock общий на пользователя, не на workspace (для параллельных workspace — `--allow-multiple` или отдельный `PIXORA_DESKTOP_SINGLE_INSTANCE_DIR`); предсобранный `dist/` от 20.12.2026 устарел относительно Stages 4–12 и требует пересборки; оценка готовности внутренняя, без внешних UX-исследований; GA-блокеры — в `PRODUCT_READINESS_ASSESSMENT.md` §4.

@@ -8,15 +8,15 @@
 
 ## 1. Итоговый вердикт
 
-**Pixora 1.1.0 — уверенный Release Candidate / Production-ready для локального использования и early-adopter релиза; для публичного GA остаются внешние блокеры: подпись/ОС-инсталляторы/автообновление и ротация засвеченного токена/подтверждение email.**
+**Pixora 1.1.0 — уверенный Release Candidate / Production-ready для локального использования и early-adopter релиза; для публичного GA остаются внешние блокеры: подпись кода/нотаризация (установщики пока unsigned), полноценное фоновое автообновление и ротация засвеченного токена/подтверждение email.**
 
 - **Ядро, Application API, MCP и AI-контур:** технически зрелые — **9.0/10** (552 теста, archtests 12/12, 9/9 ручных performance-тестов; в 1.1.0 core/app не менялись).
 - **Desktop UI и UX:** **9.2/10** — Creative Studio, accessibility-режим контраста/крупных hit-area, SPA разделена на модули без сборщика и внешних запросов, реальные скриншоты.
 - **Форматы файлов:** **8.5/10** — `.pixora`/PNG (16-bit/Adam7 import)/ASE/GIF (dither/diff)/спрайт-листы/JSON/палитры; PNG writer 8-bit/filter 0, импорта GIF нет.
-- **Дистрибуция и релиз-инженерия:** **7.5/10** — Windows-, Linux- и macOS-бандлы `1.1.0` собраны/проверены (Linux и macOS — CI run #8, 31/31 checksum’ов) и приложены к GitHub Release вместе с `release-archives.sha256`; в release workflow добавлен publish-job; но бандлы unsigned, без ОС-инсталляторов/автообновления.
-- **Качество и безопасность:** **8.3/10** — loopback-only, capability-токены, audit, path-jail, `forbid(unsafe_code)`; нужны ротация GitHub PAT и подпись бинарей.
+- **Дистрибуция и релиз-инженерия:** **8.0/10** — Windows-, Linux- и macOS-бандлы `1.1.0` и `release-archives.sha256` опубликованы; добавлены unsigned-установщики (NSIS `.exe`, macOS `.dmg`, Linux `.deb`, проверены в CI) и portable updater `update.ps1`/`update.sh` (проверка версии, SHA-256 архива и бандла, backup); но нет подписи кода/нотаризации и фонового автообновления.
+- **Качество и безопасность:** **8.3/10** — loopback-only, capability-токены, audit, path-jail, `forbid(unsafe_code)`; нужны ротация GitHub PAT и подпись бинарей/установщиков.
 
-**Итоговая оценка:** **8.8/10** — локальное использование **9/10**, публичный GA **7.5/10**.
+**Итоговая оценка:** **8.9/10** — локальное использование **9/10**, публичный GA **8/10**.
 
 ## 2. Матрица готовности
 
@@ -31,7 +31,7 @@
 | Безопасность | 8.3 | Loopback-only bind/Host/Origin, per-run токен, capability-профили, constant-time, path-jail/симлинки, атомарная запись, лимиты, redaction/audit, prompt-injection тесты, `#![forbid(unsafe_code)]` | Нет централизованного rate limit между attached-клиентами; нет подписи бинарей; нужна ротация засвеченного GitHub PAT и подтверждение email |
 | Надёжность/восстановление | 8.0 | Crash-recovery journal, восстановление/discard, проверка повреждённых `.pixora`, идемпотентность, graceful shutdown, single-instance lock | Один последний снимок recovery на документ без WAL/поколений; нет автосохранения на диск |
 | Тестирование и CI | 9.0 | **552 passed, 0 failed, 10 ignored** (workspace), archtests **12/12**, golden PNG/Canvas/onion, `scripts/check.ps1`, browser smoke E2E (`p22_browser_smoke`, включая accessibility-настройки), интерактивный native `--smoke` прошёл в CI на Windows, Linux Xvfb и macOS, debug-пороги B10/B12 в Ubuntu CI; CI run #110 на `main` — success на всех трёх ОС | macOS runner периодически ставит jobs в очередь на несколько минут (инфраструктура GitHub); runs #2–#5 release workflow дали `startup_failure`, но run #8 завершился success на всех трёх ОС |
-| Дистрибуция и релиз | 7.5 | `scripts/package.ps1`/`package.sh`: три бинаря, проверка версий, `SHA256SUMS.txt`, zip/tar.gz; GitHub Release `v1.1.0` опубликован с Windows-, Linux- и macOS-архивами (Linux и macOS: 31/31 checksum’ов совпали) и `release-archives.sha256`; release workflow собирает 3 ОС и (для тегов) публикует архивы + checksums | Бандлы **unsigned**, без ОС-инсталляторов (MSI/NSIS, dmg/pkg, deb/AppImage) и автообновления; post-1.1.0 правки в `main` не входят в тег `v1.1.0` |
+| Дистрибуция и релиз | 8.0 | `scripts/package.ps1`/`package.sh`: три бинаря, проверка версий, `SHA256SUMS.txt`, zip/tar.gz + установщики NSIS `.exe` / `.dmg` / `.deb` (собраны и проверены в CI), portable updater `update.ps1`/`update.sh`; GitHub Release `v1.1.0` с архивами (Windows/Linux/macOS) и `release-archives.sha256`; release workflow собирает 3 ОС + publish-job | Артефакты и установщики **unsigned**; portable updater запускается вручную (нет фонового in-app автообновления); AppImage/pkg не делались; post-1.1.0 правки в `main` не входят в тег `v1.1.0` |
 | Документация | 9.0 | README с реальными скриншотами и разделами post-1.1.0, release notes, аудит/отчёты UX, руководства, ограничения, `POST_1_1_0_READINESS_REPORT.md` | Оценка готовности внутренняя, без внешних UX-исследований |
 | Сопровождаемость | 8.8 | Чистые границы крейтов, SPA разделена на 6 JS-модулей + CSS + HTML-оболочку, единые `APP_SCRIPTS`/`APP_JS` для отдачи и аудита | Нет сборщика/линтера JS/бандлинга; `app-ui.js` остаётся крупным модулем (~130 КБ) |
 
@@ -39,11 +39,11 @@
 
 - **Stages 1–15:** MCP hardening (attached RPC, permissions/audit, concurrency, AI Context, Operation Plan, resources/prompts, live-уведомления), реальный DEFLATE, Phase B preview/canvas, single-instance, форматы (PNG 16-bit/Adam7, GIF dither/diff), browser smoke E2E, CI-упаковка и native window smoke.
 - **1.1.0:** Creative Studio UI redesign, UX polish, версия `1.1.0`, README со скриншотами, пересобранный и проверенный Windows-бандл, GitHub Release `v1.1.0`.
-- **Post-1.1.0:** accessibility-режим (контраст + крупные hit-area + системные prefers-*), разделение `app.html` на встроенные ассеты, интерактивный native E2E, debug-пороги производительности в CI, publish-job для тегов в release workflow.
+- **Post-1.1.0:** accessibility-режим (контраст + крупные hit-area + системные prefers-*), разделение `app.html` на встроенные ассеты, интерактивный native E2E, debug-пороги производительности в CI, publish-job для тегов в release workflow, unsigned-установщики NSIS/`.dmg`/`.deb` и portable updater.
 
 ## 4. Блокеры для публичного GA (P0)
 
-1. **Подпись и ОС-инсталляторы + автообновление.** Нужны подпись артефактов (Windows Authenticode/EV, Apple Developer ID + notarization, Linux), инсталляторы/пакеты (MSI/NSIS, dmg/pkg, deb/AppImage) и механизм обновлений.
+1. **Подпись кода и фоновое автообновление.** Установщики NSIS `.exe`, `.dmg` и `.deb` и portable updater `update.ps1`/`update.sh` добавлены, но артефакты **unsigned**; нужны сертификаты (Windows Authenticode/EV, Apple Developer ID + notarization, Linux signing), нотаризация и in-app/фоновый механизм обновления с политикой отката.
 2. **Гигиена аккаунта:** ротировать GitHub PAT, ранее попавший в вывод (значение не воспроизводится), и подтвердить email (из-за неподтверждённой почты `git push` тега был отклонён 403; тег создан через API).
 
 Примечание по CI: временные `startup_failure` runs #2–#5 и очередь macOS jobs не воспроизвелись на повторных запусках — Release bundle run #8 и CI run #110 успешно прошли на Ubuntu, Windows и macOS.

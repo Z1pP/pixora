@@ -69,7 +69,8 @@ try {
     Copy-Item (Join-Path $root "Documentation\Implementation\STAGE15_RELEASE_PIPELINE_SPEC.md") $bundle
     Copy-Item (Join-Path $root "Documentation\Implementation\UI_REDESIGN_REPORT.md") $bundle
     Copy-Item (Join-Path $root "Documentation\Implementation\UX_POLISH_VALIDATION_REPORT.md") $bundle
-    Copy-Item (Join-Path $root "Documentation\Implementation\POST_1_1_0_READINESS_REPORT.md") $bundle
+    $postReport = Join-Path $root "Documentation\Implementation\POST_1_1_0_READINESS_REPORT.md"
+    if (Test-Path -LiteralPath $postReport) { Copy-Item $postReport $bundle }
     Copy-Item (Join-Path $root "Documentation\Implementation\RELEASE_NOTES_v1.1.0.md") $bundle
     if (Test-Path (Join-Path $root "scripts\update.ps1")) { Copy-Item (Join-Path $root "scripts\update.ps1") $bundle }
     if (Test-Path (Join-Path $root "scripts\update.sh")) { Copy-Item (Join-Path $root "scripts\update.sh") $bundle }
