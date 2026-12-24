@@ -40,6 +40,8 @@ cp Documentation/Implementation/UI_REDESIGN_REPORT.md "$BUNDLE/"
 cp Documentation/Implementation/UX_POLISH_VALIDATION_REPORT.md "$BUNDLE/"
 cp Documentation/Implementation/POST_1_1_0_READINESS_REPORT.md "$BUNDLE/"
 cp Documentation/Implementation/RELEASE_NOTES_v1.1.0.md "$BUNDLE/"
+if [ -f scripts/update.ps1 ]; then cp scripts/update.ps1 "$BUNDLE/"; fi
+if [ -f scripts/update.sh ]; then cp scripts/update.sh "$BUNDLE/"; chmod +x "$BUNDLE/update.sh"; fi
 # Keep screenshots at the README-relative path so images resolve inside the bundle too.
 if [ -d Documentation/Implementation/screenshots ]; then
   mkdir -p "$BUNDLE/Documentation/Implementation/screenshots"
@@ -63,3 +65,60 @@ rm -f "$ARCHIVE"
 tar -czf "$ARCHIVE" -C "$OUT_DIR" "$(basename "$BUNDLE")"
 echo "Bundle ready: $BUNDLE"
 echo "Archive: $ARCHIVE"
+
+# Optional unsigned OS installers/packages (built when the host provides the tooling).
+if [ "$OS" = "linux" ] && command -v dpkg-deb >/dev/null 2>&1; then
+  DEB_ARCH=$(dpkg --print-architecture 2>/dev/null || true)
+  if [ -z "$DEB_ARCH" ]; then
+    case "$ARCH" in
+      x86_64|amd64) DEB_ARCH=amd64 ;;
+      aarch64|arm64) DEB_ARCH=arm64 ;;
+      *) DEB_ARCH=$(printf '%s' "$ARCH" | tr '[:upper:]' '[:lower:]') ;;
+    esac
+  fi
+  DEB_STAGE="$OUT_DIR/.pixora-deb"
+  rm -rf "$DEB_STAGE"
+  mkdir -p "$DEB_STAGE/DEBIAN" "$DEB_STAGE/usr/lib/pixora" "$DEB_STAGE/usr/bin" "$DEB_STAGE/usr/share/applications"
+  cp -R "$BUNDLE/." "$DEB_STAGE/usr/lib/pixora/"
+  ln -s /usr/lib/pixora/pixora-desktop "$DEB_STAGE/usr/bin/pixora-desktop"
+  ln -s /usr/lib/pixora/pixora-desktop-native "$DEB_STAGE/usr/bin/pixora-desktop-native"
+  ln -s /usr/lib/pixora/pixora-mcp "$DEB_STAGE/usr/bin/pixora-mcp"
+  cat > "$DEB_STAGE/DEBIAN/control" <<EOF
+Package: pixora
+Version: $VERSION
+Section: graphics
+Priority: optional
+Architecture: $DEB_ARCH
+Depends: libc6, libgcc-s1
+Recommends: libwebkit2gtk-4.1-0, libgtk-3-0t64 | libgtk-3-0, libsoup-3.0-0 | libsoup-3.0-0t64
+Maintainer: Pixora <noreply@pixora.local>
+Description: Pixora Pixel Art & Animation Studio
+ Local-first pixel art and animation studio with embedded Application API and MCP adapter.
+EOF
+  cat > "$DEB_STAGE/usr/share/applications/pixora.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Pixora
+Comment=Pixel Art & Animation Studio
+Exec=pixora-desktop-native
+Terminal=false
+Categories=Graphics;
+EOF
+  DEB="$OUT_DIR/pixora-$VERSION-$OS-$ARCH.deb"
+  rm -f "$DEB"
+  dpkg-deb --build --root-owner-group "$DEB_STAGE" "$DEB" >/dev/null
+  rm -rf "$DEB_STAGE"
+  echo "Deb package:  $DEB"
+fi
+
+if [ "$OS" = "darwin" ] && command -v hdiutil >/dev/null 2>&1; then
+  DMG="$OUT_DIR/pixora-$VERSION-$OS-$ARCH.dmg"
+  DMG_STAGE="$OUT_DIR/.pixora-dmg"
+  rm -rf "$DMG_STAGE" "$DMG"
+  mkdir -p "$DMG_STAGE"
+  cp -R "$BUNDLE" "$DMG_STAGE/"
+  ln -s /Applications "$DMG_STAGE/Applications"
+  hdiutil create -volname "Pixora $VERSION" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG" >/dev/null
+  rm -rf "$DMG_STAGE"
+  echo "Disk image:   $DMG"
+fi
