@@ -53,7 +53,7 @@
 ### 1.5 Release workflow
 
 - В `.github/workflows/release.yml` добавлены явные `permissions: contents: read`, `timeout-minutes: 45` для матрицы упаковки и job `publish GitHub Release assets` (только для тегов `v*`): скачивает все три артефакта, создаёт release при отсутствии, загружает `*.zip`, `*.tar.gz` и `release-archives.sha256` через `gh release upload --clobber`.
-- **Важно:** причина `startup_failure` runs #2–#5 на GitHub Actions не подтверждена; после мержа PR #18 (`09a70dc`) и повторного `workflow_dispatch` на теге `v1.1.0` workflow запустился (run #6): Ubuntu и Windows jobs успешно собрали архивы, но macOS job остаётся в очереди `queued` (как и macOS jobs в CI #105, #108–#110 — проблема доступности macOS runner’а GitHub). Из run #6 скачаны и проверены артефакты: Linux-бандл `pixora-1.1.0-linux-x86_64.tar.gz` (31/31 checksum’ов совпали) и Windows-бандл; Linux-архив и `release-archives.sha256` прикреплены к GitHub Release `v1.1.0`. macOS-архив будет добавлен, когда macOS runner назначится (workflow #6 остаётся активным).
+- **Итог по `startup_failure` и артефактам:** причина runs #2–#5 не подтверждена (вероятно, временная проблема GitHub Actions); после мержа PR #18 (`09a70dc`) и повторного `workflow_dispatch` на теге `v1.1.0` run #6 собрал Ubuntu и Windows, а run #8 (`51626127387`) успешно завершил все три jobs, включая macOS. Из run #8 скачаны и проверены: `pixora-1.1.0-linux-x86_64.tar.gz` (9 619 921 Б), `pixora-1.1.0-darwin-arm64.tar.gz` (8 753 885 Б, 31/31 checksum’ов совпали), `pixora-1.1.0-windows-amd64.zip` (уже опубликован локальный бандл); все три архива и обновлённый `release-archives.sha256` (295 Б, SHA-256 всех трёх архивов) прикреплены к GitHub Release `v1.1.0`, тело релиза дополнено разделом «Бандлы релиза». macOS runner периодически остаётся в очереди (CI #110 macOS job прошёл успешно, включая интерактивный native `--smoke`).
 
 ## 2. Проверки
 
@@ -61,11 +61,13 @@
 - `cargo test --locked -p pixora-desktop --test p22_browser_smoke -- --nocapture` — passed (реальный headless Chromium/Edge, включая accessibility-сценарий).
 - `cargo test --locked -p pixora-desktop --test p8_benchmarks -- --ignored --nocapture` — 6/6 PASS.
 - `cargo test --locked -p pixora-adapter-native` — 6 passed; локальный `pixora-desktop-native --smoke` — `ok`.
+- CI run #110 на `main` — success на Ubuntu, Windows и macOS; интерактивный native `--smoke` прошёл на всех трёх ОС (Windows, Linux Xvfb, macOS), debug-пороги B10/B12 — на Ubuntu.
 - `cargo test --locked -p pixora-desktop --test p8_shell --test p8_dialogs_web --test p19_ui_preview --test p20_canvas_phase_b --test p23_ui_redesign` — passed.
+- Release bundle run #8 (тег `v1.1.0`) — success на Ubuntu/Windows/macOS; Linux и macOS архивы и `release-archives.sha256` прикреплены к GitHub Release `v1.1.0`.
 
 ## 3. Что остаётся внешним / требует действий пользователя
 
 1. **Ротация GitHub PAT**, случайно попавшего в вывод ранее (значение не воспроизводится), и **подтверждение email** аккаунта GitHub (из-за него `git push` тега был отклонён 403).
 2. **Подпись кода** (Windows Authenticode/EV, Apple Developer ID + notarization, Linux signing) — требуются сертификаты/аккаунты.
 3. **ОС-инсталляторы** (MSI/NSIS, dmg/pkg, deb/AppImage) и **автообновление** — отдельный упаковочный/подписной пайплайн.
-4. **macOS runner GitHub Actions** — macOS job сборки `v1.1.0` (run #6) и macOS jobs CI остаются в `queued` без назначенного runner’а; после назначения runner’а артефакт `pixora-1.1.0-macos-*.tar.gz` нужно скачать из run #6 и приложить к GitHub Release `v1.1.0` (Windows- и Linux-архивы уже опубликованы; новые правки в `main` не входят в тег `v1.1.0`).
+4. **Примечание:** новые правки post-1.1.0 в `main` (`09a70dc`, `99a30b3` и docs-коммиты) не входят в тег `v1.1.0`; опубликованные архивы `v1.1.0` собраны из тега `047317c`. macOS runner GitHub Actions периодически ставит jobs в очередь на несколько минут, но сборка и smoke на macOS проходят.
