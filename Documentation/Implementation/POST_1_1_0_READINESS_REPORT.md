@@ -64,7 +64,8 @@
   - запрашивают `releases/latest` GitHub, сравнивают версию с локальным `pixora-desktop --version` (`--check`/`-CheckOnly` → exit 10, если доступно обновление);
   - скачивают архив для текущей ОС/архитектуры, проверяют SHA-256 по `release-archives.sha256` и все файлы бандла по `SHA256SUMS.txt`;
   - сохраняют старые бинарники в `.backup-<version>`, заменяют файлы бандла. Требует закрыть запущенный Pixora; не является фоновым/тихим автообновлением и не требует прав администратора для portable-бандла.
-- **CI-проверка (ветка `feature/installers-and-updater`):** run #11 — Windows NSIS installer `Pixora-1.1.0-windows-amd64-setup.exe` (4 342 382 Б) и Ubuntu `.deb` (6 039 122 Б) собраны; run #10 — macOS `.dmg` (9 814 532 Б) собран; внутренние checksums новых бандлов — 34/34 совпали. Локально: `package.ps1 -SkipBuild -SkipInstaller` (34 checksum’а), `update.ps1 -CheckOnly` (up to date, exit 0) и `update.ps1 -Force` (download → archive checksum → bundle checksums → backup → replace, exit 0).
+- **CI-проверка:** ветка `feature/installers-and-updater` — run #11 (Windows NSIS `Pixora-1.1.0-windows-amd64-setup.exe` и Ubuntu `.deb`) и run #10 (macOS `.dmg`); внутренние checksums бандлов 34/34. Локально: `package.ps1 -SkipBuild -SkipInstaller` (34 checksum’а), `update.ps1 -CheckOnly` (up to date, exit 0) и `update.ps1 -Force` (download → archive checksum → bundle checksums → backup → replace, exit 0).
+- **Публикация `v1.1.0`:** run #12 (`51634925665`) собрал установщики из tag-кода `047317c` на всех трёх ОС (success); к GitHub Release `v1.1.0` прикреплены `Pixora-1.1.0-windows-amd64-setup.exe` (4 346 514 Б), `pixora-1.1.0-linux-x86_64.deb` (5 730 356 Б), `pixora-1.1.0-darwin-arm64.dmg` (9 810 037 Б); внутренние `SHA256SUMS.txt` бандлов — 33/33; `release-archives.sha256` обновлён (590 Б, SHA-256 всех 6 архивов/установщиков), тело релиза дополнено списком установщиков.
 
 ## 2. Проверки
 
@@ -76,7 +77,7 @@
 - `cargo test --locked -p pixora-desktop --test p8_shell --test p8_dialogs_web --test p19_ui_preview --test p20_canvas_phase_b --test p23_ui_redesign` — passed.
 - Release bundle run #8 (тег `v1.1.0`) — success на Ubuntu/Windows/macOS; Linux и macOS архивы и `release-archives.sha256` прикреплены к GitHub Release `v1.1.0`.
 - `bash -n scripts/package.sh`, `bash -n scripts/update.sh` — syntax OK; PowerShell parser — `scripts/package.ps1`/`scripts/update.ps1` syntax OK.
-- CI installers (ветка): run #11 — Windows NSIS + Ubuntu `.deb`; run #10 — macOS `.dmg`; внутренние checksums бандлов 34/34.
+- CI installers: ветка run #11 — Windows NSIS + Ubuntu `.deb`, run #10 — macOS `.dmg`; tag-код run #12 — все три ОС, установщики прикреплены к GitHub Release `v1.1.0`; внутренние checksums бандлов 33/33 (tag-код) и 34/34 (ветка).
 
 ## 3. Что остаётся внешним / требует действий пользователя
 
