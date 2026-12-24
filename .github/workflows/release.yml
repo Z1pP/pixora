@@ -93,5 +93,8 @@ jobs:
           fi
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Pixora ${TAG#v}" --generate-notes
-          sha256sum "${files[@]}" > release-archives.sha256
+          : > release-archives.sha256
+          for file in "${files[@]}"; do
+            (cd "$(dirname "$file")" && sha256sum "$(basename "$file")") >> release-archives.sha256
+          done
           gh release upload "$TAG" "${files[@]}" release-archives.sha256 --repo "$GITHUB_REPOSITORY" --clobber

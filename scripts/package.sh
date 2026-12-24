@@ -44,7 +44,9 @@ fi
 if [ -f Documentation/Implementation/READINESS_ROUND_2_REPORT.md ]; then
   cp Documentation/Implementation/READINESS_ROUND_2_REPORT.md "$BUNDLE/"
 fi
-cp Documentation/Implementation/RELEASE_NOTES_v1.1.0.md "$BUNDLE/"
+for notes in Documentation/Implementation/RELEASE_NOTES_v*.md; do
+  if [ -f "$notes" ]; then cp "$notes" "$BUNDLE/"; fi
+done
 if [ -f scripts/update.ps1 ]; then cp scripts/update.ps1 "$BUNDLE/"; fi
 if [ -f scripts/update.sh ]; then cp scripts/update.sh "$BUNDLE/"; chmod +x "$BUNDLE/update.sh"; fi
 # Keep screenshots at the README-relative path so images resolve inside the bundle too.
