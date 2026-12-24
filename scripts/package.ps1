@@ -109,21 +109,24 @@ try {
     Write-Host "Archive:      $archive"
 
     if (-not $SkipInstaller) {
-        $makensis = Get-Command makensis -ErrorAction SilentlyContinue
-        if (-not $makensis) {
-            foreach ($candidate in @(
+        $makensisPath = $null
+        $makensisCmd = Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($makensisCmd) { $makensisPath = $makensisCmd.Source }
+        if (-not $makensisPath) {
+            $candidates = @(
                 (Join-Path ${env:ProgramFiles(x86)} "NSIS\makensis.exe"),
                 (Join-Path $env:ProgramFiles "NSIS\makensis.exe")
-            )) {
-                if ($candidate -and (Test-Path $candidate)) { $makensis = Get-Item $candidate; break }
+            )
+            foreach ($candidate in $candidates) {
+                if ($candidate -and (Test-Path -LiteralPath $candidate)) { $makensisPath = $candidate; break }
             }
         }
-        if ($makensis) {
+        if ($makensisPath) {
             $nsi = Join-Path $root "packaging\windows\pixora.nsi"
             if (-not (Test-Path $nsi)) { throw "NSIS script not found: $nsi" }
             $installer = Join-Path (Join-Path $root $OutputDir) "Pixora-$desktopVersion-windows-$arch-setup.exe"
             if (Test-Path $installer) { Remove-Item -Force $installer }
-            & $makensis.Source "/DBUNDLE_DIR=$bundleFull" "/DAPP_VERSION=$desktopVersion" "/DOUTFILE=$installer" $nsi
+            & $makensisPath "/DBUNDLE_DIR=$bundleFull" "/DAPP_VERSION=$desktopVersion" "/DOUTFILE=$installer" $nsi
             if ($LASTEXITCODE -ne 0) { throw "NSIS installer build failed (exit $LASTEXITCODE)" }
             if (-not (Test-Path $installer)) { throw "NSIS installer was not produced: $installer" }
             Write-Host "Installer:    $installer"
