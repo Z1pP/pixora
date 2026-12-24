@@ -38,6 +38,7 @@ cp Documentation/Implementation/STAGE15_RELEASE_PIPELINE_REPORT.md "$BUNDLE/"
 cp Documentation/Implementation/STAGE15_RELEASE_PIPELINE_SPEC.md "$BUNDLE/"
 cp Documentation/Implementation/UI_REDESIGN_REPORT.md "$BUNDLE/"
 cp Documentation/Implementation/UX_POLISH_VALIDATION_REPORT.md "$BUNDLE/"
+cp Documentation/Implementation/POST_1_1_0_READINESS_REPORT.md "$BUNDLE/"
 cp Documentation/Implementation/RELEASE_NOTES_v1.1.0.md "$BUNDLE/"
 # Keep screenshots at the README-relative path so images resolve inside the bundle too.
 if [ -d Documentation/Implementation/screenshots ]; then

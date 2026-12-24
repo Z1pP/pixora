@@ -68,6 +68,7 @@ try {
     Copy-Item (Join-Path $root "Documentation\Implementation\STAGE15_RELEASE_PIPELINE_SPEC.md") $bundle
     Copy-Item (Join-Path $root "Documentation\Implementation\UI_REDESIGN_REPORT.md") $bundle
     Copy-Item (Join-Path $root "Documentation\Implementation\UX_POLISH_VALIDATION_REPORT.md") $bundle
+    Copy-Item (Join-Path $root "Documentation\Implementation\POST_1_1_0_READINESS_REPORT.md") $bundle
     Copy-Item (Join-Path $root "Documentation\Implementation\RELEASE_NOTES_v1.1.0.md") $bundle
     # Keep screenshots at the README-relative path so images resolve inside the bundle too.
     $shotsSource = Join-Path $root "Documentation\Implementation\screenshots"

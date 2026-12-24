@@ -159,6 +159,7 @@ pub struct UiSettings {
     pub ui_scale: f64,
     pub reduce_motion: bool,
     pub high_contrast: bool,
+    pub large_targets: bool,
     pub show_grid: bool,
     pub onion_enabled: bool,
     pub onion_type: String,
@@ -186,6 +187,7 @@ impl Default for UiSettings {
             ui_scale: 1.0,
             reduce_motion: false,
             high_contrast: false,
+            large_targets: false,
             show_grid: false,
             onion_enabled: false,
             onion_type: "merge".into(),
@@ -242,6 +244,9 @@ impl UiSettings {
         }
         if let Some(value) = obj.get("high_contrast").and_then(JsonValue::as_bool) {
             self.high_contrast = value;
+        }
+        if let Some(value) = obj.get("large_targets").and_then(JsonValue::as_bool) {
+            self.large_targets = value;
         }
         if let Some(value) = obj.get("show_grid").and_then(JsonValue::as_bool) {
             self.show_grid = value;
@@ -350,6 +355,7 @@ impl UiSettings {
             ("ui_scale", JsonValue::Float(self.ui_scale)),
             ("reduce_motion", self.reduce_motion.into()),
             ("high_contrast", self.high_contrast.into()),
+            ("large_targets", self.large_targets.into()),
             ("show_grid", self.show_grid.into()),
             ("onion_enabled", self.onion_enabled.into()),
             ("onion_type", self.onion_type.clone().into()),
