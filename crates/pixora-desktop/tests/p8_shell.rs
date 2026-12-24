@@ -73,6 +73,8 @@ fn settings_apply_validation_localization_and_themes() {
         ("high_contrast", true.into()),
         ("reduce_motion", true.into()),
         ("large_targets", true.into()),
+        ("autosave_enabled", false.into()),
+        ("autosave_interval_secs", 45.into()),
         ("show_grid", true.into()),
     ]))
     .expect("valid settings");
@@ -82,6 +84,8 @@ fn settings_apply_validation_localization_and_themes() {
     assert!(b(&snap, "settings.high_contrast"));
     assert!(b(&snap, "settings.reduce_motion"));
     assert!(b(&snap, "settings.large_targets"));
+    assert!(!b(&snap, "settings.autosave_enabled"));
+    assert_eq!(n(&snap, "settings.autosave_interval_secs"), 45);
     assert!(b(&snap, "settings.show_grid"));
     assert_eq!(
         at(&snap, "strings")

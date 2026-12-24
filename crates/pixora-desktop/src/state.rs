@@ -160,6 +160,8 @@ pub struct UiSettings {
     pub reduce_motion: bool,
     pub high_contrast: bool,
     pub large_targets: bool,
+    pub autosave_enabled: bool,
+    pub autosave_interval_secs: i64,
     pub show_grid: bool,
     pub onion_enabled: bool,
     pub onion_type: String,
@@ -188,6 +190,8 @@ impl Default for UiSettings {
             reduce_motion: false,
             high_contrast: false,
             large_targets: false,
+            autosave_enabled: true,
+            autosave_interval_secs: 60,
             show_grid: false,
             onion_enabled: false,
             onion_type: "merge".into(),
@@ -247,6 +251,18 @@ impl UiSettings {
         }
         if let Some(value) = obj.get("large_targets").and_then(JsonValue::as_bool) {
             self.large_targets = value;
+        }
+        if let Some(value) = obj.get("autosave_enabled").and_then(JsonValue::as_bool) {
+            self.autosave_enabled = value;
+        }
+        if let Some(value) = obj.get("autosave_interval_secs").and_then(JsonValue::as_i64) {
+            if !(5..=3600).contains(&value) {
+                return Err(UiError::new(
+                    "INVALID_ARGUMENT",
+                    "autosave_interval_secs must be in 5..=3600",
+                ));
+            }
+            self.autosave_interval_secs = value;
         }
         if let Some(value) = obj.get("show_grid").and_then(JsonValue::as_bool) {
             self.show_grid = value;
@@ -356,6 +372,8 @@ impl UiSettings {
             ("reduce_motion", self.reduce_motion.into()),
             ("high_contrast", self.high_contrast.into()),
             ("large_targets", self.large_targets.into()),
+            ("autosave_enabled", self.autosave_enabled.into()),
+            ("autosave_interval_secs", self.autosave_interval_secs.into()),
             ("show_grid", self.show_grid.into()),
             ("onion_enabled", self.onion_enabled.into()),
             ("onion_type", self.onion_type.clone().into()),

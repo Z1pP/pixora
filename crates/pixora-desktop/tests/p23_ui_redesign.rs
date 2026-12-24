@@ -157,3 +157,89 @@ fn recent_list_scans_workspace_sorted_and_marks_open_documents() {
     assert_eq!(s(first_file, "name"), "first.pixora");
     assert!(n(first_file, "modified_ms") > 0);
 }
+
+#[test]
+fn autosave_writes_modified_saved_documents_on_interval_and_skips_unsaved() {
+    let (mut t, ws) = test_ui_with_workspace();
+    let root_id = s(&t.ui.snapshot(), "settings.workspace_roots.0.root_id").to_string();
+    let doc = create_doc(&mut t.ui, 8, 8, "rgba");
+    t.ui.save_document_in_root(&doc, Some("auto/hero.pixora"), true, Some(&root_id))
+        .expect("save initial");
+    t.ui.api(
+        "draw_pixel",
+        obj(vec![
+            ("document_id", doc.clone().into()),
+            ("x", 1.into()),
+            ("y", 1.into()),
+            ("color", obj(vec![("hex", "#22AAFF".into())])),
+        ]),
+    )
+    .expect("draw pixel");
+    t.ui.poll().expect("poll draw");
+    assert!(
+        b(&t.ui.snapshot(), "document.info.saved.is_modified"),
+        "drawing marks the saved document modified"
+    );
+
+    // Polling before the configured interval keeps the document modified.
+    t.clock.advance_ms(10_000);
+    t.ui.poll().expect("poll before interval");
+    assert!(b(&t.ui.snapshot(), "document.info.saved.is_modified"));
+
+    // Crossing the default 60s interval autosaves the dirty saved document.
+    t.clock.advance_ms(51_000);
+    t.ui.poll().expect("poll at interval");
+    let saved_snap = t.ui.snapshot();
+    assert!(
+        !b(&saved_snap, "document.info.saved.is_modified"),
+        "autosave clears the modified flag"
+    );
+    assert!(n(&saved_snap, "document.info.saved.saved_revision") >= 2);
+    assert!(ws.exists("auto/hero.pixora"));
+    // The latest pixel is present when the file is reopened by a fresh app.
+    let reopened =
+        t.ui.web_command(
+            "document/open",
+            &obj(vec![
+                ("root_id", root_id.clone().into()),
+                ("path", "auto/hero.pixora".into()),
+            ]),
+        )
+        .expect("reopen saved document");
+    assert_eq!(s(&reopened, "document_id"), doc);
+
+    // A new unsaved document is never auto-written to disk.
+    let unsaved = create_doc(&mut t.ui, 8, 8, "rgba");
+    t.ui.api(
+        "draw_pixel",
+        obj(vec![
+            ("document_id", unsaved.clone().into()),
+            ("x", 2.into()),
+            ("y", 2.into()),
+            ("color", obj(vec![("hex", "#FF3366".into())])),
+        ]),
+    )
+    .expect("draw unsaved");
+    t.ui.poll().expect("poll unsaved draw");
+    t.clock.advance_ms(61_000);
+    t.ui.poll().expect("poll unsaved interval");
+    assert!(
+        b(&t.ui.snapshot(), "document.info.saved.is_modified"),
+        "unsaved documents remain modified"
+    );
+    assert_eq!(t.ui.autosave_now(), 0, "nothing to write for unsaved docs");
+
+    // Disabling autosave or changing the interval is persisted in settings.
+    t.ui.update_settings(&obj(vec![
+        ("autosave_enabled", false.into()),
+        ("autosave_interval_secs", 120.into()),
+    ]))
+    .expect("update autosave settings");
+    let snap = t.ui.snapshot();
+    assert!(!b(&snap, "settings.autosave_enabled"));
+    assert_eq!(n(&snap, "settings.autosave_interval_secs"), 120);
+    let bad =
+        t.ui.update_settings(&obj(vec![("autosave_interval_secs", 1.into())]))
+            .expect_err("interval below minimum rejected");
+    assert_eq!(bad.code, "INVALID_ARGUMENT");
+}

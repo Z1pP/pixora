@@ -613,7 +613,7 @@ fn open_and_save_path_security_and_errors() {
         &mut t,
         "open_document",
         obj(vec![("path", "anim.gif".into())]),
-        "FORMAT_UNSUPPORTED",
+        "FORMAT_CORRUPT",
     );
     ws.write("pal.gpl", b"GIMP Palette\n0 0 0\n");
     call_err(

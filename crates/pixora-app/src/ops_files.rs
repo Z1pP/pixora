@@ -7,6 +7,7 @@ use std::sync::Arc;
 use pixora_core::color::{ColorMode, Palette, PaletteEntry, PixelFormat, Rgba8};
 use pixora_core::document::DocumentSnapshot;
 use pixora_core::formats::ase::{read_ase, AseReadOptions};
+use pixora_core::formats::gif::{parse_gif_with_limits, DecodedGif};
 use pixora_core::formats::palette_codecs::{
     decode_palette, encode_palette, probe_palette_format, PaletteFormat,
 };
@@ -184,6 +185,112 @@ fn png_to_model(
     };
     doc.validate(policy)
         .map_err(|e| invalid_import(format!("PNG import produced an invalid document: {}", e.message)))?;
+    let model = ModelIr::from_document(&doc);
+    Ok((model, doc.contents, warnings))
+}
+
+/// Builds an animated RGBA8 `ModelIr` + `ContentStore` from decoded GIF frames.
+/// Each composited GIF frame becomes one animation frame on a single image
+/// layer; frame delays are converted from centiseconds to milliseconds.
+fn gif_to_model(
+    app: &PixoraApp,
+    decoded: &DecodedGif,
+) -> CoreResult<(ModelIr, ContentStore, Vec<JsonValue>)> {
+    let policy = &app.policy;
+    let width = decoded.width;
+    let height = decoded.height;
+    if width > policy.limits.max_canvas_side || height > policy.limits.max_canvas_side {
+        return Err(CoreError::limit_exceeded(format!(
+            "GIF dimensions {width}x{height} exceed max canvas side {}",
+            policy.limits.max_canvas_side
+        )));
+    }
+    if u64::from(width) * u64::from(height) > policy.limits.max_canvas_pixels {
+        return Err(CoreError::limit_exceeded("GIF exceeds max canvas pixels"));
+    }
+    if decoded.frames.is_empty() {
+        return Err(CoreError::new(ErrorCode::FormatCorrupt, "GIF contains no frames"));
+    }
+    if decoded.frames.len() > policy.limits.max_frames as usize
+        || decoded.frames.len() > policy.limits.max_gif_frames as usize
+    {
+        return Err(CoreError::limit_exceeded("GIF frame count exceeds limit"));
+    }
+    let mut warnings = Vec::new();
+    let arena = Arc::new(TileArena::new());
+    let mut contents = ContentStore::new();
+    let layer_id = LayerId::parse("lyr_000001").map_err(|e| invalid_import(e.to_string()))?;
+    let mut sprite = Sprite::new(CanvasSpec::new(width, height), ColorMode::Rgba);
+    sprite.color_space = ColorSpace::Srgb;
+    sprite.layers = vec![Layer::new(layer_id.clone(), LayerKind::Image, "GIF Layer", 0)];
+    let mut frames = Vec::with_capacity(decoded.frames.len());
+    let mut cels = Vec::with_capacity(decoded.frames.len());
+    let mut default_delay_warned = false;
+    for (index, frame) in decoded.frames.iter().enumerate() {
+        let rgba = decoded.frame_rgba(index);
+        let expected = width as usize * height as usize * 4;
+        if rgba.len() != expected {
+            return Err(invalid_import(format!(
+                "GIF frame {index} produced {} bytes, expected {expected}",
+                rgba.len()
+            )));
+        }
+        let content_id =
+            ContentId::parse(&format!("cnt_{:06}", index + 1)).map_err(|e| invalid_import(e.to_string()))?;
+        let buffer = PixelBuffer::from_raw(PixelFormat::Rgba8, width, height, 0, &rgba, Arc::clone(&arena))
+            .map_err(|e| invalid_import(e.message))?;
+        contents.insert(CelContent::new(content_id.clone(), buffer));
+        let duration_ms = if frame.delay_cs == 0 {
+            if !default_delay_warned {
+                warnings.push(warning_json(
+                    "GIF_FRAME_DELAY_DEFAULT",
+                    "GIF frames with zero delay use a 100 ms default duration",
+                    None,
+                ));
+                default_delay_warned = true;
+            }
+            100u16
+        } else {
+            (u32::from(frame.delay_cs) * 10).min(u32::from(u16::MAX)) as u16
+        };
+        let frame_id =
+            FrameId::parse(&format!("frm_{:06}", index + 1)).map_err(|e| invalid_import(e.to_string()))?;
+        frames.push(Frame::new(frame_id.clone(), duration_ms));
+        cels.push(Cel::new(layer_id.clone(), frame_id, content_id, 0, 0));
+    }
+    sprite.frames = frames;
+    sprite.cels = cels;
+    sprite.grid = GridSpec {
+        width: 16,
+        height: 16,
+        origin_x: 0,
+        origin_y: 0,
+    };
+    let doc_id = DocumentId::parse("doc_000001").map_err(|e| invalid_import(e.to_string()))?;
+    let mut doc = Document::new(doc_id, sprite, contents, Arc::new(TileArena::new()));
+    let mut gif_meta = JsonValue::object([
+        ("frame_count", (decoded.frames.len() as u64).into()),
+        ("width", u64::from(width).into()),
+        ("height", u64::from(height).into()),
+    ]);
+    if let Some(loop_count) = decoded.loop_count {
+        gif_meta.insert("loop_count".to_string(), JsonValue::from(i64::from(loop_count)));
+    }
+    doc.metadata = DocumentMetadata {
+        title: None,
+        created_at: None,
+        modified_at: None,
+        app_version: None,
+        custom: None,
+        extensions: Some(JsonValue::object([("gif", gif_meta)])),
+    };
+    doc.settings = DocumentSettings {
+        snap_to_grid: false,
+        background_preference: BackgroundPreference::Checker,
+        user_data: None,
+    };
+    doc.validate(policy)
+        .map_err(|e| invalid_import(format!("GIF import produced an invalid document: {}", e.message)))?;
     let model = ModelIr::from_document(&doc);
     Ok((model, doc.contents, warnings))
 }
@@ -508,7 +615,7 @@ fn open_document(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions)
             } else if bytes.len() >= 6 && u16::from_le_bytes([bytes[4], bytes[5]]) == 0xA5E0 {
                 "aseprite"
             } else if bytes.len() >= 6 && (&bytes[..3] == b"GIF") {
-                return Err(unsupported("GIF import is not supported in v1.0"));
+                "gif"
             } else {
                 let ext = rel.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
                 match ext.as_str() {
@@ -530,6 +637,12 @@ fn open_document(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions)
                             "Invalid ASE file signature",
                         ))
                     }
+                    "gif" => {
+                        return Err(CoreError::new(
+                            ErrorCode::FormatCorrupt,
+                            "Invalid GIF file signature",
+                        ))
+                    }
                     _ => return Err(unsupported("Unknown or unsupported file format")),
                 }
             }
@@ -537,7 +650,7 @@ fn open_document(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions)
         "pixora" => "pixora",
         "png" => "png",
         "ase" | "aseprite" => "aseprite",
-        "gif" => return Err(unsupported("GIF import is not supported in v1.0")),
+        "gif" => "gif",
         other => return Err(unsupported(format!("Unsupported format {other:?}"))),
     };
     let read_options = opt_object(params, "options")?
@@ -593,6 +706,18 @@ fn open_document(app: &mut PixoraApp, params: &JsonValue, options: &CallOptions)
                 false,
                 Some(stem),
             )
+        }
+        "gif" => {
+            let max_frames = app
+                .policy
+                .limits
+                .max_frames
+                .min(app.policy.limits.max_gif_frames)
+                .max(1) as usize;
+            let max_pixels = usize::try_from(app.policy.limits.max_canvas_pixels).unwrap_or(usize::MAX);
+            let decoded = parse_gif_with_limits(&bytes, max_pixels, max_frames)?;
+            let (model, contents, warnings) = gif_to_model(app, &decoded)?;
+            (model, contents, warnings, false, Some(stem))
         }
         _ => unreachable!(),
     };

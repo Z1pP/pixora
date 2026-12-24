@@ -479,6 +479,8 @@ pub struct DesktopApp {
     recovery_entries: Vec<JsonValue>,
     preview_generations: BTreeMap<(u8, String), Arc<AtomicU64>>,
     canvas_generations: BTreeMap<(u8, String), Arc<AtomicU64>>,
+    last_autosave_ms: u64,
+    autosave_in_progress: bool,
 }
 
 impl DesktopApp {
@@ -491,6 +493,7 @@ impl DesktopApp {
     /// Wraps an existing `PixoraApp` (tests/embedded hosts with injected ports).
     pub fn from_app(app: PixoraApp) -> Self {
         let principal = Principal::ui(UI_PRINCIPAL_ID).with_display_name("Pixora Desktop");
+        let last_autosave_ms = app.now_ms();
         let mut desktop = Self {
             app,
             principal,
@@ -504,6 +507,8 @@ impl DesktopApp {
             recovery_entries: Vec::new(),
             preview_generations: BTreeMap::new(),
             canvas_generations: BTreeMap::new(),
+            last_autosave_ms,
+            autosave_in_progress: false,
         };
         desktop.refresh_capabilities();
         desktop.ensure_subscription();
@@ -593,13 +598,15 @@ impl DesktopApp {
         Ok(data)
     }
 
-    /// Restores a recovery journal entry into a fresh unsaved document tab.
-    pub fn recovery_restore(&mut self, entry_id: &str) -> Result<String, UiError> {
+    /// Restores a recovery journal entry (latest or an archived historical
+    /// revision) into a fresh unsaved document tab.
+    pub fn recovery_restore(&mut self, entry_id: &str, revision: Option<i64>) -> Result<String, UiError> {
+        let mut params = vec![("entry_id", entry_id.to_string().into())];
+        if let Some(revision) = revision {
+            params.push(("revision", revision.into()));
+        }
         let data = self
-            .api(
-                "recovery_restore",
-                json_obj(vec![("entry_id", entry_id.to_string().into())]),
-            )
+            .api("recovery_restore", json_obj(params))
             .map_err(|error| self.fail(error))?;
         let doc_id = s_at(&data, "document_id")
             .ok_or_else(|| {
@@ -619,13 +626,15 @@ impl DesktopApp {
         Ok(doc_id)
     }
 
-    /// Discards a recovery journal entry without restoring it.
-    pub fn recovery_discard(&mut self, entry_id: &str) -> Result<(), UiError> {
-        self.api(
-            "recovery_discard",
-            json_obj(vec![("entry_id", entry_id.to_string().into())]),
-        )
-        .map_err(|error| self.fail(error))?;
+    /// Discards a recovery journal entry (or a single archived revision)
+    /// without restoring it.
+    pub fn recovery_discard(&mut self, entry_id: &str, revision: Option<i64>) -> Result<(), UiError> {
+        let mut params = vec![("entry_id", entry_id.to_string().into())];
+        if let Some(revision) = revision {
+            params.push(("revision", revision.into()));
+        }
+        self.api("recovery_discard", json_obj(params))
+            .map_err(|error| self.fail(error))?;
         self.refresh_recovery_entries();
         Ok(())
     }
@@ -1190,6 +1199,7 @@ impl DesktopApp {
         if self.recovery_enabled() {
             self.refresh_recovery_entries();
         }
+        self.maybe_autosave();
         self.poll_sequence += 1;
         Ok(json_obj(vec![
             ("processed", (processed as i64).into()),
@@ -1638,6 +1648,56 @@ impl DesktopApp {
         }
         let _ = self.poll();
         Ok(doc_id)
+    }
+
+    /// Saves every modified document that already has a disk path, best-effort.
+    /// Returns the number of documents written. Documents without a save path
+    /// are skipped; failures are left to the normal error/recovery paths.
+    pub fn autosave_now(&mut self) -> usize {
+        if self.autosave_in_progress {
+            return 0;
+        }
+        let targets: Vec<(String, Option<String>)> = self
+            .state
+            .tabs
+            .iter()
+            .filter(|tab| tab.is_modified())
+            .filter_map(|tab| {
+                let source_path = s_at(&tab.info, "source_path")?;
+                if source_path.is_empty() {
+                    return None;
+                }
+                Some((tab.id.clone(), tab.source_root_id.clone()))
+            })
+            .collect();
+        if targets.is_empty() {
+            return 0;
+        }
+        self.autosave_in_progress = true;
+        let mut written = 0usize;
+        for (doc_id, root_id) in targets {
+            if self
+                .save_document_in_root(&doc_id, None, true, root_id.as_deref())
+                .is_ok()
+            {
+                written += 1;
+            }
+        }
+        self.autosave_in_progress = false;
+        written
+    }
+
+    fn maybe_autosave(&mut self) {
+        if !self.state.settings.autosave_enabled || self.autosave_in_progress {
+            return;
+        }
+        let interval_ms = (self.state.settings.autosave_interval_secs.max(5) as u64) * 1000;
+        let now = self.app.now_ms();
+        if now.saturating_sub(self.last_autosave_ms) < interval_ms {
+            return;
+        }
+        self.last_autosave_ms = now;
+        let _ = self.autosave_now();
     }
 
     /// Saves a document to its current or a new relative path.
@@ -4801,12 +4861,14 @@ impl DesktopApp {
             "recovery/list" => self.recovery_list(),
             "recovery/restore" => {
                 let entry_id = req_str(params, "entry_id")?.to_string();
-                let doc_id = self.recovery_restore(&entry_id)?;
+                let revision = param_i64(params, "revision");
+                let doc_id = self.recovery_restore(&entry_id, revision)?;
                 Ok(json_obj(vec![("document_id", doc_id.into())]))
             }
             "recovery/discard" => {
                 let entry_id = req_str(params, "entry_id")?.to_string();
-                self.recovery_discard(&entry_id)?;
+                let revision = param_i64(params, "revision");
+                self.recovery_discard(&entry_id, revision)?;
                 Ok(json_obj(vec![
                     ("discarded", true.into()),
                     ("entry_id", entry_id.into()),

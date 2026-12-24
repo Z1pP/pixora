@@ -39,7 +39,8 @@
 | UI Redesign | Pixora Creative Studio: дизайн-система, Application Shell, Tools/Layers/Palette, Canvas & Inspector, Timeline, AI Activity, Command Palette, Welcome Screen, Workspace Presets, визуальная приёмка | **Завершён** | [UI_REDESIGN_AUDIT.md](UI_REDESIGN_AUDIT.md), [UI_REDESIGN_REPORT.md](UI_REDESIGN_REPORT.md), [ui-redesign/](ui-redesign/) |
 | UX Polish & Product Validation | Повторная визуальная приёмка, сценарий create→draw→layers→animation→export, эргономика, сложные состояния (31 слой / 24 кадра / 13 вкладок / 1024×720), финальная UX-полировка | **Завершён** | [UX_POLISH_VALIDATION_REPORT.md](UX_POLISH_VALIDATION_REPORT.md), [ux-validation/](ux-validation/) |
 | Release 1.1.0 | Creative Studio UI, UX Polish, версия 1.1.0, README с реальными скриншотами, обновлённая упаковка бандла | **Опубликован** (GitHub Release `v1.1.0`, Windows-архив) | [RELEASE_NOTES_v1.1.0.md](RELEASE_NOTES_v1.1.0.md), [screenshots/](screenshots/) |
-| Post-1.1.0 readiness | Accessibility-режим, разделение SPA на ассеты, интерактивный native E2E, пороги производительности в CI, publish-job в release workflow | **Завершён** (внешние блокеры: подпись/инсталляторы, GitHub Actions startup_failure, ротация токена/email) | [POST_1_1_0_READINESS_REPORT.md](POST_1_1_0_READINESS_REPORT.md) |
+| Post-1.1.0 readiness | Accessibility-режим, разделение SPA на ассеты, интерактивный native E2E, пороги производительности в CI, publish-job в release workflow | **Завершён** (внешние блокеры: подпись/автообновление, ротация токена/email) | [POST_1_1_0_READINESS_REPORT.md](POST_1_1_0_READINESS_REPORT.md) |
+| Readiness Round 2 | CSP/security headers, общий rate limit attached RPC, recovery history (5 ревизий) + autosave, импорт GIF, WCAG AA контраст по умолчанию, 8 SPA-модулей + JS-линтер, release-пороги B10/B12 | **Завершён** (внешние блокеры: подпись/нотаризация, silent auto-update, токен/email) | [READINESS_ROUND_2_REPORT.md](READINESS_ROUND_2_REPORT.md) |
 
 ---
 

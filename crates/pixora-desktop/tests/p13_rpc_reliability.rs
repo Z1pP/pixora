@@ -664,3 +664,62 @@ fn stress_and_fault_injection_keep_server_healthy_and_shutdown_is_graceful() {
         "active connection must be closed on shutdown, got {read:?}"
     );
 }
+
+#[test]
+fn shared_rate_limit_applies_across_connections_and_recovers() {
+    let (test_host, _ws) = start_host(|config| {
+        config.rate_limit_requests = 3;
+        config.rate_limit_window = Duration::from_millis(300);
+    });
+    let addr = test_host.addr;
+    let token = test_host.token.clone();
+    let (mut first_stream, mut first_reader) = connect_rpc(addr, Duration::from_secs(5));
+    let (mut second_stream, mut second_reader) = connect_rpc(addr, Duration::from_secs(5));
+
+    for id in 1..=3i64 {
+        let (stream, reader) = if id % 2 == 1 {
+            (&mut first_stream, &mut first_reader)
+        } else {
+            (&mut second_stream, &mut second_reader)
+        };
+        let response = rpc(stream, reader, &now_request(id, &token));
+        assert!(b(&response, "ok"), "request {id}: {}", response.to_json_string());
+    }
+
+    // The shared budget is exhausted across both connections; the fourth
+    // request is rejected with a retryable RATE_LIMITED error and keeps the
+    // connection open for subsequent requests.
+    let limited = rpc(&mut first_stream, &mut first_reader, &now_request(4, &token));
+    assert_eq!(
+        s(&limited, "error.code"),
+        "RATE_LIMITED",
+        "{}",
+        limited.to_json_string()
+    );
+    assert!(b(&limited, "error.retryable"));
+    assert!(n(&limited, "error.retry_after_ms") >= 1);
+    let limited_other = rpc(&mut second_stream, &mut second_reader, &now_request(5, &token));
+    assert_eq!(s(&limited_other, "error.code"), "RATE_LIMITED");
+    assert!(limited_other.get("close").is_none());
+
+    thread::sleep(Duration::from_millis(350));
+    let recovered = rpc(&mut second_stream, &mut second_reader, &now_request(6, &token));
+    assert!(b(&recovered, "ok"), "{}", recovered.to_json_string());
+
+    // Disabling the budget via a large config still works through normalize.
+    let permissive = AttachedHostConfig {
+        rate_limit_requests: 0,
+        rate_limit_window: Duration::ZERO,
+        ..AttachedHostConfig::default()
+    };
+    let ws = TempWorkspace::new("p13-rpc-permissive");
+    let desktop = Arc::new(Mutex::new(DesktopApp::new(Policy::for_tests())));
+    let host = start_attached_host_with_config(desktop, Some(ws.path("instances")), permissive)
+        .expect("permissive attached host");
+    let info = host.info().clone();
+    let peer_addr: SocketAddr = info.endpoint.parse().expect("endpoint addr");
+    let (mut stream, mut reader) = connect_rpc(peer_addr, Duration::from_secs(5));
+    let ok = rpc(&mut stream, &mut reader, &now_request(7, &info.token));
+    assert!(b(&ok, "ok"), "{}", ok.to_json_string());
+    drop(host);
+}

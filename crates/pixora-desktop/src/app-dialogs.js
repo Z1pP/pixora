@@ -420,6 +420,10 @@ function settingsDialog() {
       <label><input name="onion_enabled" type="checkbox" ${st.onion_enabled ? "checked" : ""}> ${esc(t("option.onion", "Onion skin"))}</label>
       <label><input name="confirmation_dialogs" type="checkbox" ${st.confirmation_dialogs ? "checked" : ""}> ${esc(t("panel.confirm", "Подтверждение"))}</label>
     </div>
+    <div class="settings-check-row">
+      <label><input name="autosave_enabled" type="checkbox" ${st.autosave_enabled ? "checked" : ""}> ${esc(t("option.autosave", "Автосохранение документов с путём на диске"))}</label>
+      <label class="inline-field">${esc(t("option.autosave_interval", "Интервал автосохранения, с"))}<input name="autosave_interval_secs" type="number" min="5" max="3600" value="${st.autosave_interval_secs}"></label>
+    </div>
     <div class="settings-section">
       <label class="field"><span>${esc(t("option.onion_prev", "Кадров до"))}</span><input name="onion_prev_frames" type="number" min="0" max="8" value="${st.onion_prev_frames}"></label>
       <label class="field"><span>${esc(t("option.onion_next", "Кадров после"))}</span><input name="onion_next_frames" type="number" min="0" max="8" value="${st.onion_next_frames}"></label>
@@ -439,7 +443,8 @@ function settingsDialog() {
     await api("settings/update", {
       theme: d.theme, language: d.language, ui_scale: d.ui_scale, high_contrast: !!d.high_contrast, reduce_motion: !!d.reduce_motion, large_targets: !!d.large_targets,
       show_grid: !!d.show_grid, onion_enabled: !!d.onion_enabled, onion_prev_frames: d.onion_prev_frames, onion_next_frames: d.onion_next_frames,
-      onion_type: d.onion_type, onion_position: d.onion_position, confirmation_dialogs: !!d.confirmation_dialogs
+      onion_type: d.onion_type, onion_position: d.onion_position, confirmation_dialogs: !!d.confirmation_dialogs,
+      autosave_enabled: !!d.autosave_enabled, autosave_interval_secs: d.autosave_interval_secs
     });
     closeModal(); await refreshState(true);
   }, t("action.apply", "Применить"), true, "settings");
@@ -461,18 +466,29 @@ async function recoveryDialog() {
   let entries = [];
   try { const res = await api("recovery/list", {}); entries = res.entries || []; } catch (e) { showError(e); }
   const body = entries.length
-    ? `<div class="list">${entries.map(en => `<div class="root-item"><span class="layer-ico">${icon("doc")}</span><span class="name" title="${esc(en.source_path || "")}">${esc(en.title || "Untitled")} · rev ${en.revision} · ${esc(fmtBytes(en.bytes))}${en.source_path ? " · " + esc(en.source_path) : ""}</span>
+    ? `<div class="list">${entries.map(en => {
+      const history = Array.isArray(en.history) ? en.history : [];
+      const historyRows = history.map(h => `<div class="row" style="margin:2px 0"><span class="tag">rev ${esc(h.revision)} · ${esc(fmtBytes(h.bytes))}</span>
+        <button type="button" class="btn-soft" data-recovery-restore="${esc(en.entry_id)}" data-recovery-revision="${esc(h.revision)}">${icon("history")}${esc(t("action.restore", "Восстановить"))}</button>
+        <button type="button" class="icon-btn sm danger" data-recovery-discard="${esc(en.entry_id)}" data-recovery-revision="${esc(h.revision)}" aria-label="${esc(t("action.delete", "Удалить"))}">${icon("close")}</button></div>`).join("");
+      return `<div class="root-item" style="flex-wrap:wrap"><span class="layer-ico">${icon("doc")}</span><span class="name" title="${esc(en.source_path || "")}">${esc(en.title || "Untitled")} · rev ${en.revision} · ${esc(fmtBytes(en.bytes))}${en.source_path ? " · " + esc(en.source_path) : ""}${history.length ? " · +" + history.length + " " + esc(t("recovery.history", "снимков")) : ""}</span>
         <button type="button" class="primary" data-recovery-restore="${esc(en.entry_id)}">${esc(t("action.restore", "Восстановить"))}</button>
-        <button type="button" class="danger" data-recovery-discard="${esc(en.entry_id)}">${esc(t("action.discard", "Удалить запись"))}</button></div>`).join("")}</div>`
+        <button type="button" class="danger" data-recovery-discard="${esc(en.entry_id)}">${esc(t("action.discard", "Удалить запись"))}</button>${history.length ? `<div style="flex-basis:100%;display:flex;flex-direction:column;gap:2px;margin-left:24px">${historyRows}</div>` : ""}</div>`;
+    }).join("")}</div>`
     : `<div class="welcome-empty" style="min-height:160px;border:none"><span class="welcome-empty-art">${icon("history")}</span><b>${esc(t("dialog.recovery_title", "Восстановление"))}</b><p>${esc(t("dialog.recovery_empty", "Журнал восстановления пуст: восстанавливать нечего."))}</p></div>`;
   openModal("recovery", t("dialog.recovery_title", "Восстановление"), body, null, null, true, "history");
   const root = $("modalRoot");
+  const recoveryParams = btn => {
+    const params = { entry_id: btn.dataset.recoveryRestore || btn.dataset.recoveryDiscard };
+    if (btn.dataset.recoveryRevision) params.revision = Number(btn.dataset.recoveryRevision);
+    return params;
+  };
   root.querySelectorAll("[data-recovery-restore]").forEach(btn => btn.onclick = async () => {
-    try { await api("recovery/restore", { entry_id: btn.dataset.recoveryRestore }); closeModal(); S.recent.loaded = false; await refreshState(true); }
+    try { await api("recovery/restore", recoveryParams(btn)); closeModal(); S.recent.loaded = false; await refreshState(true); }
     catch (e) { showError(e); }
   });
   root.querySelectorAll("[data-recovery-discard]").forEach(btn => btn.onclick = async () => {
-    try { await api("recovery/discard", { entry_id: btn.dataset.recoveryDiscard }); closeModal(); await recoveryDialog(); await refreshState(false); }
+    try { await api("recovery/discard", recoveryParams(btn)); closeModal(); await recoveryDialog(); await refreshState(false); }
     catch (e) { showError(e); }
   });
 }

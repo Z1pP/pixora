@@ -1,10 +1,12 @@
 //! P8 smoke benchmarks: B10 (Canvas View pan/zoom latency) and B12 (preview /
-//! export / staged preview). Debug-profile regression guard with deliberately
-//! generous absolute median budgets (see [`MEDIAN_BUDGET_MS`]); enforced in CI
-//! on Linux and runnable manually on any platform.
+//! export / staged preview). Regression guard with deliberately generous
+//! absolute median budgets per profile ([`MEDIAN_BUDGET_MS_DEBUG`] and
+//! [`MEDIAN_BUDGET_MS_RELEASE`]); both debug and release profiles run in CI on
+//! Linux and are runnable manually on any platform.
 //!
 //! Run with:
 //! `cargo test -p pixora-desktop --test p8_benchmarks -- --ignored --nocapture`
+//! `cargo test --release -p pixora-desktop --test p8_benchmarks -- --ignored --nocapture`
 
 mod common;
 
@@ -22,7 +24,7 @@ use pixora_testkit::{BenchHarness, BenchResult, TempWorkspace};
 /// medians on a developer laptop) so shared CI runners and slower machines do
 /// not cause flaky failures; they exist to catch order-of-magnitude regressions
 /// and accidentally unbounded work in interactive canvas/preview paths.
-const MEDIAN_BUDGET_MS: &[(&str, u64)] = &[
+const MEDIAN_BUDGET_MS_DEBUG: &[(&str, u64)] = &[
     ("p8_b10_compose_viewport_512_overlays", 500),
     ("p8_b10_pan_render_canvas_256_cached", 300),
     ("p8_b10_zoom_render_canvas_256_cached", 300),
@@ -30,6 +32,31 @@ const MEDIAN_BUDGET_MS: &[(&str, u64)] = &[
     ("p8_b12_export_png_artifact_256", 400),
     ("p8_b12_staged_preview_png_256", 600),
 ];
+
+/// Tighter release-profile budgets (roughly 4x tighter than debug): these are
+/// still generous relative to reference release medians but guard the actual
+/// optimized binaries shipped to users.
+const MEDIAN_BUDGET_MS_RELEASE: &[(&str, u64)] = &[
+    ("p8_b10_compose_viewport_512_overlays", 150),
+    ("p8_b10_pan_render_canvas_256_cached", 100),
+    ("p8_b10_zoom_render_canvas_256_cached", 100),
+    ("p8_b12_export_preview_png_256", 150),
+    ("p8_b12_export_png_artifact_256", 150),
+    ("p8_b12_staged_preview_png_256", 200),
+];
+
+fn median_budget_ms(name: &str) -> u64 {
+    let table = if cfg!(debug_assertions) {
+        MEDIAN_BUDGET_MS_DEBUG
+    } else {
+        MEDIAN_BUDGET_MS_RELEASE
+    };
+    table
+        .iter()
+        .find(|(budget_name, _)| *budget_name == name)
+        .map(|(_, budget)| *budget)
+        .unwrap_or_else(|| panic!("missing median budget for {name}"))
+}
 
 fn benchmark_policy() -> Policy {
     let mut policy = Policy::for_tests();
@@ -339,13 +366,14 @@ fn p8_b10_b12_canvas_and_preview_benchmarks() {
             .unwrap_or(false));
     }
 
-    println!("P8 smoke benchmarks (ns, debug test profile, environment-dependent):");
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    println!("P8 smoke benchmarks (ns, {profile} test profile, environment-dependent):");
     for result in &results {
-        let budget_ms = MEDIAN_BUDGET_MS
-            .iter()
-            .find(|(name, _)| *name == result.name)
-            .map(|(_, budget)| *budget)
-            .unwrap_or_else(|| panic!("missing median budget for {}", result.name));
+        let budget_ms = median_budget_ms(&result.name);
         let median_ms = result.median_ns as f64 / 1_000_000.0;
         let within_budget = result.median_ns <= budget_ms * 1_000_000;
         println!(
@@ -364,14 +392,10 @@ fn p8_b10_b12_canvas_and_preview_benchmarks() {
     assert!(results.len() >= 6);
     assert!(results.iter().all(|r| r.median_ns <= r.p95_ns));
     for result in &results {
-        let budget_ms = MEDIAN_BUDGET_MS
-            .iter()
-            .find(|(name, _)| *name == result.name)
-            .map(|(_, budget)| *budget)
-            .expect("benchmark budget");
+        let budget_ms = median_budget_ms(&result.name);
         assert!(
             result.median_ns <= budget_ms * 1_000_000,
-            "{} median {:.2}ms exceeds debug-profile budget {}ms",
+            "{} median {:.2}ms exceeds {profile}-profile budget {}ms",
             result.name,
             result.median_ns as f64 / 1_000_000.0,
             budget_ms
