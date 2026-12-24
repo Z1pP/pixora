@@ -717,6 +717,84 @@ fn browser_smoke_e2e_loads_spa_draws_saves_and_exports() {
     assert_eq!(image.get_pixel(0, 0), Some([255, 0, 0, 255]));
     assert_eq!(image.get_pixel(31, 31), Some([255, 0, 0, 255]));
     assert!(!document_id.is_empty(), "document id should be present");
+
+    // Accessibility controls from the real Settings dialog: high contrast,
+    // reduced motion and larger hit targets apply immediately and persist.
+    let accessibility = wait_for_eval(
+        &mut client,
+        r##"(async () => {
+            const sleep = ms => new Promise(r => setTimeout(r, ms));
+            document.querySelector('[data-action="dialog-settings"]').click();
+            let form = null;
+            for (let i = 0; i < 60; i++) {
+                form = document.getElementById('modalForm');
+                if (form) break;
+                await sleep(50);
+            }
+            if (!form) return { ok: false, reason: 'no-settings-form' };
+            form.elements.high_contrast.checked = true;
+            form.elements.large_targets.checked = true;
+            form.elements.reduce_motion.checked = true;
+            form.querySelector('button[type="submit"]').click();
+            for (let i = 0; i < 120; i++) {
+                const root = document.documentElement;
+                if (!document.getElementById('modalForm')
+                    && root.classList.contains('high-contrast')
+                    && root.classList.contains('large-targets')
+                    && root.classList.contains('reduce-motion')) {
+                    const tool = document.querySelector('.tool-btn');
+                    const toolStyle = tool ? getComputedStyle(tool) : null;
+                    return {
+                        ok: true,
+                        large_targets: !!(S.snap && S.snap.settings && S.snap.settings.large_targets),
+                        tool_height: tool ? tool.getBoundingClientRect().height : 0,
+                        tool_min_height: toolStyle ? parseFloat(toolStyle.minHeight) : 0
+                    };
+                }
+                await sleep(50);
+            }
+            return {
+                ok: false,
+                reason: 'settings-not-applied',
+                modal_open: !!document.getElementById('modalForm'),
+                classes: document.documentElement.className,
+                settings: S.snap && S.snap.settings
+            };
+        })()"##,
+        Duration::from_secs(20),
+        "accessibility settings",
+    )
+    .expect("Settings dialog should apply accessibility options");
+    assert_eq!(
+        accessibility.get("ok").and_then(JsonValue::as_bool),
+        Some(true),
+        "{}",
+        accessibility.to_json_string()
+    );
+    assert_eq!(
+        accessibility.get("large_targets").and_then(JsonValue::as_bool),
+        Some(true),
+        "{}",
+        accessibility.to_json_string()
+    );
+    assert!(
+        accessibility
+            .get("tool_height")
+            .and_then(JsonValue::as_f64)
+            .unwrap_or(0.0)
+            >= 36.0,
+        "large hit targets should enlarge tool buttons: {}",
+        accessibility.to_json_string()
+    );
+    assert!(
+        accessibility
+            .get("tool_min_height")
+            .and_then(JsonValue::as_f64)
+            .unwrap_or(0.0)
+            >= 36.0,
+        "tool button min-height should reflect larger hit targets: {}",
+        accessibility.to_json_string()
+    );
     drop(client);
     drop(session);
 }

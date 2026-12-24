@@ -196,12 +196,12 @@ fn http_canvas_endpoints_use_phase_b_split_and_match_direct_renders() {
     );
     assert_eq!(post_error_code(&bad_view), "INVALID_ARGUMENT");
 
-    let html = pixora_desktop::web::INDEX_HTML;
-    assert!(html.contains("json.data.superseded"));
-    assert!(html.contains("if (seq !== canvasRequestSeq) return;"));
-    assert!(html.contains("if (!frame) {"));
-    assert!(html.contains("return refreshCanvas(attempt + 1);"));
-    assert!(html.contains("scheduleCanvas(10);"));
+    let js = pixora_desktop::web::APP_JS;
+    assert!(js.contains("json.data.superseded"));
+    assert!(js.contains("if (seq !== canvasRequestSeq) return;"));
+    assert!(js.contains("if (!frame) {"));
+    assert!(js.contains("return refreshCanvas(attempt + 1);"));
+    assert!(js.contains("scheduleCanvas(10);"));
 }
 
 #[test]

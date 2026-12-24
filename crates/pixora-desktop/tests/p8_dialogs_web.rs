@@ -66,6 +66,7 @@ fn web_shell_security_headers_spa_and_error_statuses() {
     assert!(root.header("Access-Control-Allow-Origin").is_none());
     let html = root.body_text();
     assert!(html.contains("<!doctype html>"));
+    let scripts = pixora_desktop::web::APP_SCRIPTS;
     for needle in [
         "id=\"canvasImg\"",
         "aria-label=\"Canvas view\"",
@@ -96,10 +97,81 @@ fn web_shell_security_headers_spa_and_error_statuses() {
         "rel=\"icon\"",
         "/favicon.svg",
     ] {
-        assert!(html.contains(needle), "SPA missing {needle}");
+        let present = html.contains(needle) || pixora_desktop::web::APP_JS.contains(needle);
+        assert!(present, "SPA missing {needle}");
     }
-    // The token is never embedded in the served page or API responses.
+    // The shell links the split embedded assets instead of inlining CSS/JS.
+    assert!(html.contains("<link rel=\"stylesheet\" href=\"/app.css\">"));
+    assert!(!html.contains("<style>"));
+    assert!(!html.contains("<script>"));
+    assert!(
+        html.len() < 40_000,
+        "HTML shell should stay small, got {}",
+        html.len()
+    );
+    for (route, _) in scripts {
+        let needle = format!("<script src=\"{route}\"></script>");
+        assert!(html.contains(&needle), "SPA shell missing {needle}");
+    }
+    // Embedded assets are served from the same loopback origin with strict headers.
+    let css = handle_web_request(
+        &desktop,
+        &cfg,
+        &request("GET", "/app.css", &[("Host", "127.0.0.1:41234")], ""),
+    );
+    assert_eq!(css.status, 200);
+    assert_eq!(css.header("Content-Type"), Some("text/css; charset=utf-8"));
+    assert_eq!(css.header("Cache-Control"), Some("no-store"));
+    assert_eq!(css.header("X-Content-Type-Options"), Some("nosniff"));
+    assert!(css.body_text().contains("--bg-app"));
+    assert!(css.body_text().contains("html.large-targets"));
+    assert!(css.body_text().contains("prefers-reduced-motion"));
+    assert!(!css.body_text().contains(TOKEN));
+    let css_head = handle_web_request(
+        &desktop,
+        &cfg,
+        &request("HEAD", "/app.css", &[("Host", "127.0.0.1:41234")], ""),
+    );
+    assert_eq!(css_head.status, 200);
+    assert!(css_head.body.is_empty());
+    assert_eq!(css_head.header("Content-Type"), Some("text/css; charset=utf-8"));
+    for (route, body) in scripts {
+        let script = handle_web_request(
+            &desktop,
+            &cfg,
+            &request("GET", route, &[("Host", "127.0.0.1:41234")], ""),
+        );
+        assert_eq!(script.status, 200, "asset {route}");
+        assert_eq!(
+            script.header("Content-Type"),
+            Some("text/javascript; charset=utf-8"),
+            "asset {route}"
+        );
+        assert_eq!(script.header("Cache-Control"), Some("no-store"));
+        assert_eq!(script.body_text(), *body, "asset {route} body");
+        assert!(!script.body_text().contains(TOKEN));
+        let script_head = handle_web_request(
+            &desktop,
+            &cfg,
+            &request("HEAD", route, &[("Host", "127.0.0.1:41234")], ""),
+        );
+        assert_eq!(script_head.status, 200);
+        assert!(script_head.body.is_empty());
+    }
+    assert_eq!(
+        handle_web_request(
+            &desktop,
+            &cfg,
+            &request("GET", "/app-evil.js", &[("Host", "127.0.0.1:41234")], "")
+        )
+        .status,
+        404
+    );
+    // The token is never embedded in the served page, assets or API responses.
     assert!(!html.contains(TOKEN));
+    assert!(!pixora_desktop::web::APP_JS.contains(TOKEN));
+    assert!(!pixora_desktop::web::APP_CSS.contains(TOKEN));
+    assert!(pixora_desktop::web::APP_JS.contains("large_targets"));
     let head = handle_web_request(
         &desktop,
         &cfg,

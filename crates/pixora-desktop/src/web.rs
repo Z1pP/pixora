@@ -1,9 +1,10 @@
 //! Local loopback web shell for the Desktop UI.
 //!
-//! The shell is a self-contained HTML/CSS/JS application embedded in the
-//! binary and served from `127.0.0.1` (or `[::1]`) only. Every UI action is
-//! forwarded to the in-process [`DesktopApp`] controller; the browser never
-//! talks to the Application API directly and receives no filesystem access.
+//! The shell is a self-contained HTML/CSS/JS application split into embedded
+//! assets (HTML shell, stylesheet and ordered classic scripts) and served from
+//! `127.0.0.1` (or `[::1]`) only. Every UI action is forwarded to the
+//! in-process [`DesktopApp`] controller; the browser never talks to the
+//! Application API directly and receives no filesystem access.
 //!
 //! Security:
 //! * loopback bind only;
@@ -34,8 +35,42 @@ use crate::attached_rpc::{start_attached_host, AttachedHost, AttachedInfo};
 use crate::controller::DesktopApp;
 use crate::state::UiError;
 
-/// Embedded single-page UI application.
+/// Embedded single-page UI application shell (HTML markup and asset links).
 pub const INDEX_HTML: &str = include_str!("app.html");
+
+/// Embedded UI stylesheet (`/app.css`).
+pub const APP_CSS: &str = include_str!("app.css");
+
+/// Embedded UI scripts served in load order as `/app-*.js`.
+///
+/// The SPA is split by responsibility (i18n catalog, core state/API, layout &
+/// canvas, panels/UI, dialogs, event wiring/bootstrap) instead of one inline
+/// multi-thousand-line `<script>` block. Scripts are classic same-origin
+/// scripts loaded in order so they share the global lexical environment.
+pub const APP_SCRIPTS: &[(&str, &str)] = &[
+    ("/app-i18n.js", include_str!("app-i18n.js")),
+    ("/app-core.js", include_str!("app-core.js")),
+    ("/app-canvas.js", include_str!("app-canvas.js")),
+    ("/app-ui.js", include_str!("app-ui.js")),
+    ("/app-dialogs.js", include_str!("app-dialogs.js")),
+    ("/app-main.js", include_str!("app-main.js")),
+];
+
+/// Concatenated embedded UI script source (audit/test helper; never served as
+/// one file at runtime).
+pub const APP_JS: &str = concat!(
+    include_str!("app-i18n.js"),
+    "\n",
+    include_str!("app-core.js"),
+    "\n",
+    include_str!("app-canvas.js"),
+    "\n",
+    include_str!("app-ui.js"),
+    "\n",
+    include_str!("app-dialogs.js"),
+    "\n",
+    include_str!("app-main.js"),
+);
 
 /// Embedded Pixora favicon (SVG, no external requests).
 pub const FAVICON_SVG: &str = include_str!("../assets/icon.svg");
@@ -218,6 +253,15 @@ fn base_response(
     }
 }
 
+fn embedded_asset(request: &WebRequest, content_type: &str, body: &str) -> WebResponse {
+    let bytes = if request.method == "HEAD" {
+        Vec::new()
+    } else {
+        body.as_bytes().to_vec()
+    };
+    base_response(200, "OK", content_type, bytes, Vec::new())
+}
+
 fn json_status(status: u16, reason: &'static str, value: JsonValue) -> WebResponse {
     base_response(
         status,
@@ -378,33 +422,13 @@ pub fn handle_web_request(
         );
     }
     if request.method == "GET" || request.method == "HEAD" {
+        if let Some((_, script)) = APP_SCRIPTS.iter().find(|(route, _)| *route == path) {
+            return embedded_asset(request, "text/javascript; charset=utf-8", script);
+        }
         return match path {
-            "/" | "/index.html" => {
-                if request.method == "HEAD" {
-                    base_response(200, "OK", "text/html; charset=utf-8", Vec::new(), Vec::new())
-                } else {
-                    base_response(
-                        200,
-                        "OK",
-                        "text/html; charset=utf-8",
-                        INDEX_HTML.as_bytes().to_vec(),
-                        Vec::new(),
-                    )
-                }
-            }
-            "/favicon.svg" => {
-                if request.method == "HEAD" {
-                    base_response(200, "OK", "image/svg+xml", Vec::new(), Vec::new())
-                } else {
-                    base_response(
-                        200,
-                        "OK",
-                        "image/svg+xml",
-                        FAVICON_SVG.as_bytes().to_vec(),
-                        Vec::new(),
-                    )
-                }
-            }
+            "/" | "/index.html" => embedded_asset(request, "text/html; charset=utf-8", INDEX_HTML),
+            "/app.css" => embedded_asset(request, "text/css; charset=utf-8", APP_CSS),
+            "/favicon.svg" => embedded_asset(request, "image/svg+xml", FAVICON_SVG),
             "/favicon.ico" => base_response(204, "No Content", "image/x-icon", Vec::new(), Vec::new()),
             _ => simple_error(404, "Not Found", "NOT_FOUND", "Unknown resource"),
         };

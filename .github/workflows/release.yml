@@ -5,17 +5,21 @@ on:
   push:
     tags: ["v*"]
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   package:
     name: package (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -46,3 +50,32 @@ jobs:
           name: pixora-${{ matrix.os }}
           path: dist/
           if-no-files-found: error
+
+  publish:
+    name: publish GitHub Release assets
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download packaged bundles
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish bundles to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(find artifacts -type f \( -name '*.zip' -o -name '*.tar.gz' \) | sort)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No release archives found" >&2
+            exit 1
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "Pixora ${TAG#v}" --generate-notes
+          sha256sum "${files[@]}" > release-archives.sha256
+          gh release upload "$TAG" "${files[@]}" release-archives.sha256 --repo "$GITHUB_REPOSITORY" --clobber

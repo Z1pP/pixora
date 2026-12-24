@@ -53,7 +53,7 @@ const IPC_CLOSE_MESSAGE: &str = "pixora:close";
 const WEBVIEW_DATA_DIR_ENV: &str = "PIXORA_DESKTOP_WEBVIEW_DATA_DIR";
 const IPC_SMOKE_OK: &str = "pixora:smoke-ok";
 const IPC_SMOKE_FAIL: &str = "pixora:smoke-fail";
-const SMOKE_TIMEOUT_SECS: u64 = 20;
+const SMOKE_TIMEOUT_SECS: u64 = 45;
 const WINDOW_ICON_RGBA: &[u8] = include_bytes!("../assets/icon_128.rgba");
 const WINDOW_ICON_SIDE: u32 = 128;
 const CLOSE_REQUEST_SCRIPT: &str = r#"(function () {
@@ -62,17 +62,77 @@ const CLOSE_REQUEST_SCRIPT: &str = r#"(function () {
   }
   return "fallback";
 })()"#;
-const SMOKE_SCRIPT: &str = r#"(async () => {
+const SMOKE_SCRIPT: &str = r##"(async () => {
   const sleep = ms => new Promise(r => setTimeout(r, ms));
-  for (let i = 0; i < 150; i++) {
-    if (document.title === "Pixora" && document.querySelector('[data-action="dialog-new"]')) {
-      window.ipc.postMessage("pixora:smoke-ok");
-      return;
+  const report = (message) => {
+    try { window.ipc.postMessage(message); } catch (_) {}
+  };
+  try {
+    let ready = false;
+    for (let i = 0; i < 200; i++) {
+      if (document.title === "Pixora"
+          && document.querySelector('[data-action="dialog-new"]')
+          && typeof S !== "undefined" && S.snap && typeof api === "function") {
+        ready = true;
+        break;
+      }
+      await sleep(100);
     }
-    await sleep(100);
+    if (!ready) { report("pixora:smoke-fail"); return; }
+    document.querySelector('[data-action="dialog-new"]').click();
+    let form = null;
+    for (let i = 0; i < 60; i++) {
+      form = document.getElementById("modalForm");
+      if (form) break;
+      await sleep(50);
+    }
+    if (!form) { report("pixora:smoke-fail"); return; }
+    form.elements.width.value = "16";
+    form.elements.height.value = "16";
+    form.elements.name.value = "Native Smoke";
+    form.querySelector("button.primary").click();
+    let doc = null;
+    for (let i = 0; i < 200; i++) {
+      const canvas = document.getElementById("canvasImg");
+      if (!document.getElementById("modalForm") && S.snap && S.snap.document
+          && S.snap.document.document_id && canvas && canvas.width > 1) {
+        doc = S.snap.document;
+        break;
+      }
+      await sleep(100);
+    }
+    if (!doc) { report("pixora:smoke-fail"); return; }
+    await api("tool/select", { tool: "filled_rectangle" });
+    await api("palette/color", { document_id: doc.document_id, hex: "#FF0000", foreground: true });
+    const view = doc.view || {};
+    const zoom = view.zoom || 4;
+    const panX = view.pan_x != null ? view.pan_x : 32;
+    const panY = view.pan_y != null ? view.pan_y : 32;
+    const x0 = panX + zoom * 0.5;
+    const y0 = panY + zoom * 0.5;
+    const x1 = panX + zoom * 15.5;
+    const y1 = panY + zoom * 15.5;
+    await api("pointer/down", { document_id: doc.document_id, screen_x: x0, screen_y: y0 });
+    await api("pointer/move", { document_id: doc.document_id, screen_x: x1, screen_y: y1 });
+    await api("pointer/up", { document_id: doc.document_id, screen_x: x1, screen_y: y1 });
+    await refreshState(true);
+    for (let i = 0; i < 120; i++) {
+      const canvas = document.getElementById("canvasImg");
+      if (canvas && canvas.width > 1) {
+        const data = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+        let red = 0;
+        for (let p = 0; p < data.length; p += 4) {
+          if (data[p] > 200 && data[p + 1] < 60 && data[p + 2] < 60 && data[p + 3] > 200) red++;
+        }
+        if (red > 50) { report("pixora:smoke-ok"); return; }
+      }
+      await sleep(50);
+    }
+    report("pixora:smoke-fail");
+  } catch (_) {
+    report("pixora:smoke-fail");
   }
-  window.ipc.postMessage("pixora:smoke-fail");
-})()"#;
+})()"##;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NativeEvent {
@@ -125,9 +185,11 @@ OPTIONS:
                          or <temp>/pixora-desktop/recovery).
     --allow-multiple     Allow multiple native Desktop instances (disables the
                          default single-instance lock).
-    --smoke              Open the native window, wait until the embedded SPA loads
-                         (title Pixora + New button), print a smoke result and exit
-                         (0 on success, 2 on failure/timeout). Intended for CI.
+    --smoke              Open the native window and run an interactive native smoke:
+                         wait for the embedded SPA, create a 16x16 document through
+                         the real dialog, draw a filled rectangle via the tool/pointer
+                         API, verify red pixels on the canvas, print a smoke result and
+                         exit (0 on success, 2 on failure/timeout). Intended for CI.
     --version            Print version.
     --help               Print this help.
 
@@ -507,7 +569,7 @@ fn run() -> Result<(), String> {
             write_stdout_line("Pixora Desktop native smoke: ok");
             return Ok(());
         }
-        return Err("native window smoke check failed (SPA did not load or timed out)".into());
+        return Err("native window smoke check failed (SPA load or interactive draw timed out)".into());
     }
     Ok(())
 }
@@ -571,6 +633,12 @@ mod tests {
         assert_eq!(IPC_CLOSE_MESSAGE, "pixora:close");
         assert!(SMOKE_SCRIPT.contains("pixora:smoke-ok"));
         assert!(SMOKE_SCRIPT.contains("pixora:smoke-fail"));
+        assert!(SMOKE_SCRIPT.contains("dialog-new"));
+        assert!(SMOKE_SCRIPT.contains("modalForm"));
+        assert!(SMOKE_SCRIPT.contains("filled_rectangle"));
+        assert!(SMOKE_SCRIPT.contains("pointer/down"));
+        assert!(SMOKE_SCRIPT.contains("pointer/up"));
+        assert!(SMOKE_SCRIPT.contains("getImageData"));
         assert_eq!(IPC_SMOKE_OK, "pixora:smoke-ok");
         assert_eq!(IPC_SMOKE_FAIL, "pixora:smoke-fail");
     }

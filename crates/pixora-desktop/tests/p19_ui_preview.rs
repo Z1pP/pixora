@@ -211,11 +211,11 @@ fn http_preview_endpoints_use_phase_b_split_and_match_direct_results() {
     );
     assert_eq!(post_error_code(&no_doc), "NO_ACTIVE_DOCUMENT");
 
-    // The embedded SPA guards stale out-of-order preview responses.
-    let html = pixora_desktop::web::INDEX_HTML;
-    assert!(html.contains("exportPreviewSeq"));
-    assert!(html.contains("stagedPreviewSeq"));
-    assert!(html.contains("res.superseded"));
+    // The embedded SPA scripts guard stale out-of-order preview responses.
+    let js = pixora_desktop::web::APP_JS;
+    assert!(js.contains("exportPreviewSeq"));
+    assert!(js.contains("stagedPreviewSeq"));
+    assert!(js.contains("res.superseded"));
 }
 
 #[test]

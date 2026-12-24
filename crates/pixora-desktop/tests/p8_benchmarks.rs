@@ -1,5 +1,7 @@
 //! P8 smoke benchmarks: B10 (Canvas View pan/zoom latency) and B12 (preview /
-//! export / staged preview). Manual run only; no CI thresholds are enforced.
+//! export / staged preview). Debug-profile regression guard with deliberately
+//! generous absolute median budgets (see [`MEDIAN_BUDGET_MS`]); enforced in CI
+//! on Linux and runnable manually on any platform.
 //!
 //! Run with:
 //! `cargo test -p pixora-desktop --test p8_benchmarks -- --ignored --nocapture`
@@ -13,6 +15,21 @@ use pixora_app::{JsonValue, Policy};
 use pixora_desktop::canvas::{compose_viewport, CanvasOverlays, CanvasRect, TileData};
 use pixora_desktop::DesktopApp;
 use pixora_testkit::{BenchHarness, BenchResult, TempWorkspace};
+
+/// Median latency budgets in milliseconds for the debug test profile.
+///
+/// These budgets are intentionally loose (roughly 8–20x the reference debug
+/// medians on a developer laptop) so shared CI runners and slower machines do
+/// not cause flaky failures; they exist to catch order-of-magnitude regressions
+/// and accidentally unbounded work in interactive canvas/preview paths.
+const MEDIAN_BUDGET_MS: &[(&str, u64)] = &[
+    ("p8_b10_compose_viewport_512_overlays", 500),
+    ("p8_b10_pan_render_canvas_256_cached", 300),
+    ("p8_b10_zoom_render_canvas_256_cached", 300),
+    ("p8_b12_export_preview_png_256", 400),
+    ("p8_b12_export_png_artifact_256", 400),
+    ("p8_b12_staged_preview_png_256", 600),
+];
 
 fn benchmark_policy() -> Policy {
     let mut policy = Policy::for_tests();
@@ -324,11 +341,40 @@ fn p8_b10_b12_canvas_and_preview_benchmarks() {
 
     println!("P8 smoke benchmarks (ns, debug test profile, environment-dependent):");
     for result in &results {
+        let budget_ms = MEDIAN_BUDGET_MS
+            .iter()
+            .find(|(name, _)| *name == result.name)
+            .map(|(_, budget)| *budget)
+            .unwrap_or_else(|| panic!("missing median budget for {}", result.name));
+        let median_ms = result.median_ns as f64 / 1_000_000.0;
+        let within_budget = result.median_ns <= budget_ms * 1_000_000;
         println!(
-            "{:<46} iterations={:<3} min={:<12} median={:<12} p95={:<12} mean={:<12}",
-            result.name, result.iterations, result.min_ns, result.median_ns, result.p95_ns, result.mean_ns
+            "{:<46} iterations={:<3} min={:<12} median={:<12} p95={:<12} mean={:<12} budget_ms={:<4} median_ms={:<7.2} {}",
+            result.name,
+            result.iterations,
+            result.min_ns,
+            result.median_ns,
+            result.p95_ns,
+            result.mean_ns,
+            budget_ms,
+            median_ms,
+            if within_budget { "PASS" } else { "FAIL" }
         );
     }
     assert!(results.len() >= 6);
     assert!(results.iter().all(|r| r.median_ns <= r.p95_ns));
+    for result in &results {
+        let budget_ms = MEDIAN_BUDGET_MS
+            .iter()
+            .find(|(name, _)| *name == result.name)
+            .map(|(_, budget)| *budget)
+            .expect("benchmark budget");
+        assert!(
+            result.median_ns <= budget_ms * 1_000_000,
+            "{} median {:.2}ms exceeds debug-profile budget {}ms",
+            result.name,
+            result.median_ns as f64 / 1_000_000.0,
+            budget_ms
+        );
+    }
 }

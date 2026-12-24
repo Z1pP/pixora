@@ -43,6 +43,10 @@ jobs:
       - name: Tests (workspace, all targets)
         run: cargo test --workspace --all-targets --locked
 
+      - name: Performance thresholds (B10/B12)
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p pixora-desktop --test p8_benchmarks -- --ignored --nocapture
+
       - name: Build native window binary
         run: cargo build --locked -p pixora-adapter-native
 
